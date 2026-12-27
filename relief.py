@@ -131,14 +131,37 @@ def engrave(body, width, depth_y, front, bottom, base, front_at, number):
     return body
 
 
-def z_slices(body, n, step):
-    """Körper waagrecht in n Schichten der Höhe step schneiden, jede auf z = 0 gesetzt."""
-    if n == 1:
+def cut_planes(height, tiles, max_z, mode, min_part):
+    """Gemeinsame Schnitthöhen für alle Kacheln. tiles = [(tiefster, höchster Punkt), ...]."""
+    tall = [(lo, hi) for lo, hi in tiles if hi > max_z]
+    if not tall:
+        return [], mode
+    n = math.ceil(height / max_z)
+    first = max(height - (n - 1) * max_z, min_part)
+    low = [first + k * max_z for k in range(n - 1)]
+    if mode == "auto":                  # Rechteck: Schnitt unter dem Gelände aller Schnittkacheln
+        mode = "low" if n == 2 and low[0] <= min(lo for lo, _ in tall) else "mid"
+    if mode == "low":
+        return low, mode
+    if mode == "mid":
+        return [height * k / n for k in range(1, n)], mode
+    high = [k * max_z for k in range(1, n)]
+    above = min(hi for _, hi in tall if hi > high[-1])      # keine Krümel als Oberteil
+    high[-1] = max(min(high[-1], above - min_part), height - (n - 1) * max_z)
+    return high, mode
+
+
+def z_slices(body, cuts):
+    """Körper an den Schnitthöhen waagrecht teilen, jeden Teil auf z = 0 setzen."""
+    if not cuts:
         yield to_tris(body)
         return
-    for k in range(n):
-        part = body.trim_by_plane((0, 0, 1), k * step).trim_by_plane((0, 0, -1), -(k + 1) * step)
-        yield None if part.is_empty() else to_tris(part.translate((0, 0, -k * step)))
+    edges = [0, *cuts, math.inf]
+    for z0, z1 in zip(edges, edges[1:]):
+        part = body.trim_by_plane((0, 0, 1), z0)
+        if z1 < math.inf:
+            part = part.trim_by_plane((0, 0, -1), -z1)
+        yield None if part.is_empty() else to_tris(part.translate((0, 0, -z0)))
 
 
 def stac_assets(collection, bbox):
@@ -356,6 +379,8 @@ def main():
     p.add_argument("--print", dest="prnt", type=pair, help="Druckgrösse in mm, BxH")
     p.add_argument("--bed", type=pair, default=(220, 220), help="Druckbett in mm, BxH")
     p.add_argument("--max-z", type=float, default=250, help="max. Druckhöhe in mm")
+    p.add_argument("--z-mode", choices=["auto", "low", "mid", "high"], default="auto",
+                   help="Lage des waagrechten Schnitts")
     p.add_argument("--name", help="Dateiname statt Ortsname")
     p.add_argument("--text-front", help="Gravur auf der Vorderseite")
     p.add_argument("--text-bottom", help="Gravur auf der Unterseite (zusätzlich zu © swisstopo)")
@@ -395,9 +420,14 @@ def main():
     name = slug(a.name or place_name(frame.c)) + f"_1-{scale:.0f}"
     if a.rotation % 360:
         name += f"_r{a.rotation % 360:.0f}"
-    nz = math.ceil(height.max() / a.max_z)
-    step_z = height.max() / nz
-    print(f"Höhe {height.max():.0f} mm, {nz} Schicht(en)")
+    tiles = []
+    for ty in range(ny):
+        for tx in range(nx):
+            part = height[ty * step_y:(ty + 1) * step_y + 1, tx * step_x:(tx + 1) * step_x + 1]
+            tiles.append((part.min(), part.max()))
+    cuts, mode = cut_planes(height.max(), tiles, a.max_z, a.z_mode, max(20, a.base + 2))
+    info = f", Schnitt ({mode}) bei " + ", ".join(f"{c:.0f}" for c in cuts) + " mm" if cuts else ""
+    print(f"Höhe {height.max():.0f} mm{info}")
 
     for ty in range(ny):
         for tx in range(nx):
@@ -410,11 +440,12 @@ def main():
             number = f"  x{tx + 1}_y{ty + 1}" if nx * ny > 1 else ""
             body = engrave(to_body(tile), xs[i + step_x] - xs[i], ys[j + step_y] - ys[j],
                            front, a.text_bottom, a.base, w / 2 - (xs[i] - xs[0]), number)
-            for k, part in enumerate(z_slices(body, nz, step_z)):
+            tile_cuts = cuts if tiles[ty * nx + tx][1] > a.max_z else []
+            for k, part in enumerate(z_slices(body, tile_cuts)):
                 if part is None:
                     continue
                 suffix = f"_x{tx + 1}_y{ty + 1}" if nx * ny > 1 else ""
-                suffix += f"_z{k + 1}" if nz > 1 else ""
+                suffix += f"_z{k + 1}" if tile_cuts else ""
                 path = a.out / f"{name}{suffix}.stl"
                 write_stl(path, part)
                 print("Geschrieben:", path)
