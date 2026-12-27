@@ -39,11 +39,51 @@ def rotation(text):
     return float(text.replace(",", ".")) % 360
 
 
-def ask(question, default=None, convert=str):
+class Back(Exception):
+    """Der Benutzer will eine Frage zurück."""
+
+
+HELP = {
+    "center": "Mitte des Ausschnitts: GPS (47.249, 9.343, wie aus Google Maps) oder LV95 (E, N).",
+    "way": "Aus zwei der drei Grössen Massstab, Gebiet und Druckgrösse ergibt sich die dritte.",
+    "scale": "1:2000 heisst: 1 mm im Modell sind 2 m in der Natur.",
+    "real": "Breite x Höhe des Ausschnitts in Metern.",
+    "prnt": "Breite x Höhe des fertigen Modells in mm.",
+    "rotation": "Kompassrichtung, die am Modell 'oben' ist: 0 = Norden, 90 = Osten.",
+    "bed": "Nutzbare Fläche deines Druckers. Ist das Modell grösser, teilt das Tool es in Kacheln.\n"
+           "Soll der Slicer das Teilen übernehmen, gib ein riesiges Bett an (z. B. 10000x10000).",
+    "buildings": "Gebäude aus swissBUILDINGS3D 3.0. Dachüberstände werden bis unten ausgefüllt.",
+    "roads": "Strassen und Wege aus swissTLM3D, leicht erhöht. Erster Download ca. 5 GB.",
+    "zfactor": "1 = naturgetreu, 2 = Gelände doppelt so hoch. Gebäude behalten ihre Proportionen.",
+    "max_z": "Höchste Druckhöhe deines Druckers. Höhere Modelle werden waagrecht geschnitten.",
+    "text_front": "Wird in die Vorderseite graviert. Der Sockel wird dafür mind. 8 mm hoch.",
+    "text_bottom": "Wird unten graviert, zusätzlich zu © swisstopo.",
+    "xy_key": "Trapeznasen im Sockel, damit sich Kacheln sauber zusammenschieben lassen.",
+    "fine": "Raster, Sockel, Spiel und Dateiname. Die Standardwerte sind meist gut.",
+    "res": "Abstand der Messpunkte im Druck. Halb so gross = rund viermal so viele Dreiecke.",
+    "base": "Höhe unter dem tiefsten Geländepunkt.",
+    "clearance": "Luft zwischen Zapfen oder Nase und Aussparung. Klemmt es: grösser wählen.",
+    "road_height": "So weit stehen Strassen über das Gelände vor.",
+    "name": "Anfang des Dateinamens. Leer = Ortschaft am Mittelpunkt.",
+    "z_joint": "Dübel: Filamentstücke in beide Teile. Zapfen: am unteren Teil angedruckt.",
+    "z_mode": "auto: tief, falls die Schnittflächen rechteckig werden, sonst in der Mitte.",
+    "run": "Schreibt die STL-Dateien. 'n' beendet nur den Assistenten.",
+}
+
+
+def ask(key, question, default=None, convert=str, empty=False):
+    if isinstance(default, float):
+        default = f"{default:g}"
     hint = f" [{default}]" if default not in (None, "") else ""
     while True:
-        text = input(f"{question}{hint}: ").strip() or ("" if default is None else str(default))
-        if not text:
+        text = input(f"{question}{hint}: ").strip()
+        if text == "?":
+            print("  " + HELP[key].replace("\n", "\n  "))
+            continue
+        if text.lower() == "z":
+            raise Back
+        text = text or ("" if default is None else str(default))
+        if not text and not empty:
             print("  Hier brauche ich eine Angabe.")
             continue
         try:
@@ -52,16 +92,21 @@ def ask(question, default=None, convert=str):
             print(f"  Das habe ich nicht verstanden. {error}")
 
 
-def optional(question):
-    return input(f"{question} (leer = keine): ").strip()
+def yes(key, question, default=True):
+    def parse(text):
+        if text[:1].lower() in ("j", "y", "n"):
+            return text[:1].lower() != "n"
+        raise ValueError("Bitte j oder n.")
+    return ask(key, f"{question} (j/n)", "j" if default else "n", parse)
 
 
-def yes(question, default=True):
-    text = input(f"{question} [{'J/n' if default else 'j/N'}]: ").strip().lower()
-    return default if not text else text.startswith(("j", "y"))
+def optional(key, question, default):
+    note = "- = löschen" if default else "leer = keine Angabe"
+    text = ask(key, f"{question} ({note})", default, empty=True)
+    return "" if text == "-" else text
 
 
-def choose(question, options, default):
+def choose(key, question, options, default):
     """options: {Wert: Erklärung}"""
     print(question)
     for k, (value, text) in enumerate(options.items(), 1):
@@ -75,7 +120,7 @@ def choose(question, options, default):
             return keys[int(text) - 1]
         raise ValueError(f"Bitte 1 bis {len(keys)} wählen.")
 
-    return ask("Auswahl", default, pick)
+    return ask(key, "Auswahl", default, pick)
 
 
 def to_argv(values):
@@ -96,79 +141,140 @@ def to_argv(values):
     return argv
 
 
-def ask_extent():
-    way = choose("\nWie willst du den Ausschnitt festlegen?", {
-        "massstab": "Massstab und Druckgrösse",
-        "gebiet": "Gebiet in Metern und Druckgrösse",
-        "real": "Massstab und Gebiet in Metern"}, "massstab")
-    values = {}
-    if way != "gebiet":
-        values["scale"] = ask("Massstab 1:", 2000, positive)
-    if way != "massstab":
-        values["real"] = ask("Gebiet in Metern (BxH)", "400x400", size)
-    if way != "real":
-        values["prnt"] = ask("Druckgrösse in mm (BxH)", "200x200", size)
-    return values
+def parse(values):
+    return relief.build_parser().parse_args(to_argv(settings(values)))
+
+
+_model = {}
+
+
+def model(values):
+    """Geodaten nur neu laden, wenn sich etwas geändert hat, das die Höhe beeinflusst."""
+    values = settings(values)
+    later = ("z_mode", "z_joint", "max_z", "text_bottom", "clearance", "name")
+    key = tuple(to_argv({k: v for k, v in values.items() if k not in later}))
+    if _model.get("key") != key:
+        print("\nIch lade jetzt die Geodaten, um die Höhe zu kennen.")
+        args = parse(values)
+        pl = relief.plan(args)
+        _model.update(key=key, plan=pl, height=relief.load(args, pl))
+        print(f"→ Modellhöhe {_model['height'].max():.0f} mm")
+    return _model["plan"], _model["height"]
+
+
+def cuts(values):
+    pl, height = model(values)
+    return relief.plan_cuts(parse(values), pl, height).cuts
+
+
+def cut_options(values):
+    options = {}
+    for mode, text in (("auto", "Empfehlung"), ("low", "so tief wie möglich"),
+                       ("mid", "Mitte"), ("high", "so hoch wie möglich")):
+        where = ", ".join(f"{c:.0f}" for c in cuts(values | {"z_mode": mode}))
+        options[mode] = f"{text}: Schnitt bei {where} mm"
+    return options
+
+
+def tiles(values):
+    return relief.plan(parse(values))
+
+
+def always(v):
+    return True
+
+
+def fine(v):
+    return v.get("fine", False)
+
+
+# (Schlüssel, Bedingung, Frage(Antworten, bisheriger Wert))
+STEPS = [
+    ("center", always, lambda v, d: ask("center", "Mittelpunkt (aus Google Maps kopieren geht)", d, coordinates)),
+    ("way", always, lambda v, d: choose("way", "\nWie willst du den Ausschnitt festlegen?", {
+        "massstab": "Massstab und Druckgrösse", "gebiet": "Gebiet in Metern und Druckgrösse",
+        "real": "Massstab und Gebiet in Metern"}, d or "massstab")),
+    ("scale", lambda v: v["way"] != "gebiet", lambda v, d: ask("scale", "Massstab 1:", d or 2000, positive)),
+    ("real", lambda v: v["way"] != "massstab", lambda v, d: ask("real", "Gebiet in Metern (BxH)", d or "400x400", size)),
+    ("prnt", lambda v: v["way"] != "real", lambda v, d: ask("prnt", "Druckgrösse in mm (BxH)", d or "200x200", size)),
+    ("rotation", always, lambda v, d: ask("rotation", "Drehung in Grad (0 = Norden oben)", d or 0, rotation)),
+    ("bed", always, lambda v, d: ask("bed", "Druckbett in mm (ist das Modell grösser, wird gekachelt)", d or "220x220", size)),
+    ("buildings", always, lambda v, d: yes("buildings", "\nGebäude?", d is not False)),
+    ("roads", always, lambda v, d: yes("roads", "Strassen und Wege? (beim ersten Mal mehrere GB Download)", bool(d))),
+    ("zfactor", always, lambda v, d: ask("zfactor", "Überhöhung des Geländes", d or 1.0, positive)),
+    ("max_z", always, lambda v, d: ask("max_z", "Maximale Druckhöhe in mm", d or 250.0, positive)),
+    ("text_front", always, lambda v, d: optional("text_front", "Text auf der Vorderseite", d)),
+    ("text_bottom", always, lambda v, d: optional("text_bottom", "Text auf der Unterseite", d)),
+    ("xy_key", lambda v: tiles(v).nx * tiles(v).ny > 1,
+     lambda v, d: "trapez" if yes("xy_key", "Ausrichthilfe zwischen den Kacheln?", d != "none") else "none"),
+    ("fine", always, lambda v, d: yes("fine", "Feineinstellungen?", bool(d))),
+    ("res", fine, lambda v, d: ask("res", "Raster in mm", d or 0.3, positive)),
+    ("base", fine, lambda v, d: ask("base", "Sockel in mm", d or 3.0, positive)),
+    ("clearance", fine, lambda v, d: ask("clearance", "Spiel der Verbinder in mm", 0.2 if d is None else d, number)),
+    ("road_height", lambda v: fine(v) and v["roads"],
+     lambda v, d: ask("road_height", "Strassen erhöhen um mm", 0.3 if d is None else d, number)),
+    ("name", fine, lambda v, d: optional("name", "Dateiname statt Ortsname", d)),
+    ("z_joint", lambda v: bool(cuts(v)), lambda v, d: choose("z_joint", "\nEs braucht einen Z-Schnitt. Verbindung der Teile:", {
+        "dowels": "Löcher für 1,75-mm-Filament", "pins": "angedruckte Zapfen", "none": "keine"}, d or "dowels")),
+    ("z_mode", lambda v: bool(cuts(v)),
+     lambda v, d: choose("z_mode", "Lage des Schnitts:", cut_options(v), d or "auto")),
+]
+
+
+def settings(values):
+    return {k: x for k, x in values.items() if k not in ("way", "fine", "run")}
+
+
+def step_run(v, d):
+    model(settings(v))
+    print("\nDein Befehl (zum Kopieren):\n")
+    print("  python relief.py " + shlex.join(to_argv(settings(v))) + "\n")
+    return yes("run", "Jetzt ausführen?")
+
+
+def interview():
+    answers, history, i = {}, [], 0
+    steps = STEPS + [("run", always, step_run)]
+    while i < len(steps):
+        key, condition, question = steps[i]
+        # nur Antworten früherer, aktuell gültiger Fragen verwenden
+        values = {}
+        for k, cond, _ in steps[:i]:
+            if k in answers and cond(settings(values) | values):
+                values[k] = answers[k]
+        context = settings(values) | {k: values[k] for k in ("way", "fine") if k in values}
+        if not condition(context):
+            i += 1
+            continue
+        try:
+            answers[key] = question(values if key == "run" else context, answers.get(key))
+        except Back:
+            if history:
+                i = history.pop()
+            else:
+                print("  Weiter zurück geht es nicht.")
+            continue
+        if key == "bed":
+            try:
+                pl = tiles(settings(values | {key: answers[key]}))
+            except SystemExit as error:
+                print(f"  {error}")
+                i = 1                                # zurück zur Wahl der Grössen
+                history = [0]
+                continue
+            print(f"→ Massstab 1:{pl.scale:.0f}, {pl.w:.0f} x {pl.h:.0f} mm, {pl.nx} x {pl.ny} Kachel(n)")
+        history.append(i)
+        i += 1
+    return settings(values), answers["run"]
 
 
 def main():
-    print(f"SwissRelief3D {relief.__version__} – Enter übernimmt den Wert in [Klammern].\n")
-    v = {"center": ask("Mittelpunkt (aus Google Maps kopieren geht)", convert=coordinates)}
-
-    while True:                               # Masse, bis die Kachelung passt
-        extent = ask_extent()
-        v.update({"scale": None, "real": None, "prnt": None} | extent)
-        v["rotation"] = ask("Drehung in Grad (0 = Norden oben)", 0, rotation)
-        v["bed"] = ask("Druckbett in mm (gross = Slicer kachelt)", "220x220", size)
-        try:
-            pl = relief.plan(relief.build_parser().parse_args(to_argv(v)))
-        except SystemExit as error:
-            print(f"  {error}")
-            continue
-        print(f"→ Massstab 1:{pl.scale:.0f}, {pl.w:.0f} x {pl.h:.0f} mm, {pl.nx} x {pl.ny} Kachel(n)")
-        if yes("Passt das?"):
-            break
-
-    v["buildings"] = yes("\nGebäude?")
-    v["roads"] = yes("Strassen und Wege? (beim ersten Mal mehrere GB Download)", False)
-    v["zfactor"] = ask("Überhöhung des Geländes", 1.0, positive)
-    v["max_z"] = ask("Maximale Druckhöhe in mm", 250.0, positive)
-    v["text_front"] = optional("Text auf der Vorderseite")
-    v["text_bottom"] = optional("Text auf der Unterseite")
-    if pl.nx * pl.ny > 1:
-        v["xy_key"] = "trapez" if yes("Ausrichthilfe zwischen den Kacheln?") else "none"
-    if yes("Feineinstellungen (Raster, Sockel, Spiel, Dateiname)?", False):
-        v["res"] = ask("Raster in mm (kleiner = feiner, grössere Dateien)", 0.3, positive)
-        v["base"] = ask("Sockel in mm", 3.0, positive)
-        v["clearance"] = ask("Spiel der Verbinder in mm", 0.2, number)
-        if v["roads"]:
-            v["road_height"] = ask("Strassen erhöhen um mm", 0.3, number)
-        v["name"] = optional("Dateiname statt Ortsname")
-
-    print("\nIch lade jetzt die Geodaten, um die Höhe zu kennen.")
-    args = relief.build_parser().parse_args(to_argv(v))
-    pl = relief.plan(args)
-    height = relief.load(args, pl)
-    print(f"→ Modellhöhe {height.max():.0f} mm")
-
-    if relief.plan_cuts(args, pl, height).cuts:
-        print("\nDas ist höher als die Druckhöhe, es braucht einen Z-Schnitt.")
-        v["z_joint"] = choose("Verbindung der Teile:", {
-            "dowels": "Löcher für 1,75-mm-Filament", "pins": "angedruckte Zapfen",
-            "none": "keine"}, "dowels")
-        options = {}
-        for mode, text in (("auto", "Empfehlung"), ("low", "so tief wie möglich"),
-                           ("mid", "Mitte"), ("high", "so hoch wie möglich")):
-            trial = relief.build_parser().parse_args(to_argv(v | {"z_mode": mode}))
-            cuts = relief.plan_cuts(trial, pl, height).cuts
-            options[mode] = f"{text}: Schnitt bei " + ", ".join(f"{c:.0f}" for c in cuts) + " mm"
-        v["z_mode"] = choose("Lage des Schnitts:", options, "auto")
-
-    argv = to_argv(v)
-    print("\nDein Befehl (zum Kopieren):\n")
-    print("  python relief.py " + shlex.join(argv) + "\n")
-    if yes("Jetzt ausführen?"):
-        args = relief.build_parser().parse_args(argv)
+    print(f"SwissRelief3D {relief.__version__}")
+    print("Enter = Wert in [Klammern], ? = Erklärung, z = zurück\n")
+    values, run = interview()
+    if run:
+        args = parse(values)
+        pl, height = model(values)
         relief.export(args, pl, height, relief.plan_cuts(args, pl, height))
         print("Datenquelle: Bundesamt für Landestopografie swisstopo")
 
