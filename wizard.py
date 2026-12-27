@@ -3,6 +3,8 @@
 import shlex
 import sys
 
+import requests
+
 import relief
 
 DEFAULTS = {a.dest: a.default for a in relief.build_parser()._actions}
@@ -31,7 +33,9 @@ def size(text):
 
 def coordinates(text):
     """Prüft die Eingabe und entfernt Leerzeichen, z. B. aus Google Maps."""
-    relief.center(text)
+    e, n = relief.center(text)
+    if not (2_480_000 <= e <= 2_840_000 and 1_070_000 <= n <= 1_300_000):
+        raise ValueError("Das liegt nicht in der Schweiz. Vertippt oder Breite und Länge vertauscht?")
     return ",".join(relief.re.split(r"[,;\s]+", relief.re.sub(r"['’]", "", text).strip(" ()")))
 
 
@@ -45,6 +49,7 @@ class Back(Exception):
 
 HELP = {
     "center": "Mitte des Ausschnitts: GPS (47.249, 9.343, wie aus Google Maps) oder LV95 (E, N).",
+    "retry": "GPS (47.249, 9.343) oder LV95 (E, N). Deine übrigen Angaben bleiben erhalten.",
     "way": "Aus zwei der drei Grössen Massstab, Gebiet und Druckgrösse ergibt sich die dritte.",
     "scale": "1:2000 heisst: 1 mm im Modell sind 2 m in der Natur.",
     "real": "Breite x Höhe des Ausschnitts in Metern. Eine Zahl = Quadrat.",
@@ -242,22 +247,31 @@ def interview():
     steps = STEPS + [("run", always, step_run)]
     while i < len(steps):
         key, condition, question = steps[i]
-        # nur Antworten früherer, aktuell gültiger Fragen verwenden
-        values = {}
-        for k, cond, _ in steps[:i]:
-            if k in answers and cond(settings(values) | values):
-                values[k] = answers[k]
-        context = settings(values) | {k: values[k] for k in ("way", "fine") if k in values}
-        if not condition(context):
-            i += 1
-            continue
         try:
+            # nur Antworten früherer, aktuell gültiger Fragen verwenden
+            values = {}
+            for k, cond, _ in steps[:i]:
+                if k in answers and cond(settings(values) | values):
+                    values[k] = answers[k]
+            context = settings(values) | {k: values[k] for k in ("way", "fine") if k in values}
+            if not condition(context):
+                i += 1
+                continue
             answers[key] = question(values if key == "run" else context, answers.get(key))
         except Back:
             if history:
                 i = history.pop()
             else:
                 print("  Weiter zurück geht es nicht.")
+            continue
+        except (SystemExit, requests.RequestException, OSError) as error:
+            # Laden fehlgeschlagen: nur die Koordinaten neu fragen, alles andere bleibt
+            print(f"\n  Das hat nicht geklappt: {error}")
+            try:
+                answers["center"] = ask("retry", "Neuer Mittelpunkt (Enter = nochmals versuchen)",
+                                        answers["center"], coordinates)
+            except Back:
+                i = history.pop()
             continue
         if key == "bed":
             try:
