@@ -2,7 +2,13 @@
 
 Format nach [Keep a Changelog](https://keepachangelog.com/de/), Versionen nach [Semantic Versioning](https://semver.org/lang/de/).
 
-## [Unveröffentlicht]
+## [0.2.0] – 2026-12-27
+
+### Hinzugefügt
+- Terminal-Assistent `wizard.py`
+
+### Geändert
+- `relief.py` in wiederverwendbare Funktionen aufgeteilt
 
 ### Geändert
 - `relief.py` in wiederverwendbare Funktionen aufgeteilt, Verhalten unverändert

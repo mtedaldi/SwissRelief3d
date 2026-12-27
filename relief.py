@@ -3,10 +3,13 @@
 import argparse, math, re, sys, unicodedata, zipfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from types import SimpleNamespace
 import numpy as np
 import requests
 import shapely
 from pyproj import Transformer
+
+__version__ = "0.2.0"
 
 STAC = "https://data.geo.admin.ch/api/stac/v1/collections/ch.swisstopo.{}/items"
 TO_WGS = Transformer.from_crs(2056, 4326, always_xy=True)
@@ -159,47 +162,105 @@ DOWEL_D, DOWEL_DEPTH = 1.75, 5.0               # Dübel aus 1,75-mm-Filament
 KEY_WIDE, KEY_TIP, KEY_LEN = 16.0, 10.0, 4.0   # Ausricht-Nasen im Sockel
 
 
-def joint_positions(body, z, radius, depth):
-    """Bis zu vier weit auseinanderliegende Punkte pro Schnittfläche, mit genug Material rundum."""
+def spread(points, count, min_dist, taken):
+    """Bis zu count möglichst weit auseinanderliegende Punkte mit Mindestabstand."""
+    chosen = []
+    while len(chosen) < count:
+        others = chosen + taken
+        if others:
+            dist = np.min([np.linalg.norm(points - o, axis=1) for o in others], axis=0)
+        else:
+            dist = points.sum(axis=1) - points.sum(axis=1).min() + min_dist
+        k = int(np.argmax(dist))
+        if dist[k] < min_dist:
+            break
+        chosen.append(points[k])
+    return chosen
+
+
+def joint_positions(body, z, kind, clearance):
+    """(x, y, Art) pro Verbinder. Jedes lose Teilstück bekommt höchstens vier;
+    passt kein Zapfen, wird auf einen Dübel ausgewichen."""
     import manifold3d as mf
-    safe = body.slice(z + depth + 1.5).offset(-(radius + 1.5), mf.JoinType.Round)
-    found = []
-    for island in safe.decompose():
-        pts = np.vstack(island.to_polygons())
-        chosen = []
-        for direction in ((1, 1), (-1, -1), (1, -1), (-1, 1)):
-            q = pts[np.argmax(pts @ direction)]
-            if all(np.linalg.norm(q - o) > 4 * radius + 2 for o in chosen):
-                chosen.append(q)
-        found += chosen
-    missing = len(body.slice(z + 0.01).decompose()) - len(safe.decompose())
-    if missing > 0 or len(found) < 2:
-        print(f"Hinweis: Schnitt bei {z:.0f} mm: nur {len(found)} Verbinder, "
-              "kleine Stücke von Hand ausrichten.")
+    options = {"pins": (PIN_R + clearance, PIN_H + 0.5), "dowels": (DOWEL_D / 2 + clearance, DOWEL_DEPTH)}
+    kinds = ["pins", "dowels"] if kind == "pins" else ["dowels"]
+    found, taken, bare = [], [], 0
+    for piece in body.slice(z + 0.01).decompose():
+        area = piece.area()
+        count = 1 if area < 400 else 2 if area < 2500 else 4
+        for option in kinds:
+            radius, depth = options[option]
+            safe = (body.slice(z + depth + 1.5) ^ piece).offset(-(radius + 1.5), mf.JoinType.Round)
+            if safe.is_empty():
+                continue
+            points = np.vstack(safe.to_polygons())
+            chosen = spread(points, count, 4 * radius + 4, taken)
+            if chosen:
+                taken += chosen
+                found += [(q[0], q[1], option) for q in chosen]
+                break
+        else:
+            bare += 1
+    if bare:
+        print(f"Hinweis: Schnitt bei {z:.0f} mm: {bare} kleine(s) Teilstück(e) ohne Verbinder.")
     return found
 
 
 def joints(body, cuts, kind, clearance):
-    """Pro Schnitt: (Zapfen für unten, Aussparung unten, Aussparung oben)."""
+    """Pro Schnitt: Zapfen für unten, Löcher unten, Aussparungen oben, belegte Stellen."""
     import manifold3d as mf
     result = []
     for z in cuts:
-        add, low, up = [], [], []
-        if kind == "dowels":
-            r = DOWEL_D / 2 + clearance
-            for x, y in joint_positions(body, z, r, DOWEL_DEPTH):
+        add, low, up, used = [], [], [], []
+        spots = joint_positions(body, z, kind, clearance) if kind != "none" else []
+        for x, y, option in spots:
+            if option == "dowels":
+                r = DOWEL_D / 2 + clearance
                 hole = mf.Manifold.cylinder(2 * DOWEL_DEPTH + 1, r, r, 24)
                 hole = hole.translate((x, y, z - DOWEL_DEPTH - 0.5))
                 low.append(hole)
                 up.append(hole)
-        elif kind == "pins":
-            for x, y in joint_positions(body, z, PIN_R + clearance, PIN_H + 0.5):
+            else:
+                r = PIN_R + clearance
                 pin = mf.Manifold.cylinder(PIN_H + 0.1, PIN_R, PIN_TIP, 32)
                 add.append(pin.translate((x, y, z - 0.1)))
-                socket = mf.Manifold.cylinder(PIN_H + 0.6, PIN_R + clearance, PIN_TIP + clearance, 32)
+                socket = mf.Manifold.cylinder(PIN_H + 0.6, r, PIN_TIP + clearance, 32)
                 up.append(socket.translate((x, y, z - 0.1)))
-        result.append((add, low, up))
+            used.append((x, y, r))
+        result.append((add, low, up, used))
     return result
+
+
+def label_underside(part, z, text, used):
+    """Jedes lose Stück unten beschriften, neben den Verbindern und gespiegelt."""
+    import manifold3d as mf
+    free = part.slice(z + 2)
+    for x, y, r in used:
+        free -= mf.CrossSection.circle(r + 1, 24).translate((x, y))
+    skipped = 0
+    for island in part.slice(z + 0.01).decompose():
+        area = (free ^ island).offset(-1, mf.JoinType.Round)
+        if area.is_empty():
+            skipped += 1
+            continue
+        x0, y0, x1, y1 = area.bounds()
+        middle = np.array([(x0 + x1) / 2, (y0 + y1) / 2])
+        grid = [np.array([x, y]) for x in np.linspace(x0, x1, 15) for y in np.linspace(y0, y1, 15)]
+        grid.sort(key=lambda q: np.linalg.norm(q - middle))
+        for size, angle in ((6, 0), (6, 90), (4.5, 0), (4.5, 90), (3.5, 0), (3.5, 90)):
+            cs = lettering(text, size, 80, size)
+            cs = cs.mirror((1, 0)).rotate(angle)
+            bx0, by0, bx1, by1 = cs.bounds()
+            box = mf.CrossSection.square((bx1 - bx0, by1 - by0), True)
+            spot = next((q for q in grid if (box.translate(tuple(q)) - area).area() < 1e-3), None)
+            if spot is not None:
+                part -= cs.translate(tuple(spot)).extrude(0.7).translate((0, 0, z - 0.1))
+                break
+        else:
+            skipped += 1
+    if skipped:
+        print(f"Hinweis: '{text}': {skipped} Stück(e) zu klein für die Beschriftung.")
+    return part
 
 
 def xy_keys(body, width, depth, base, clearance, left, right, front, back):
@@ -228,7 +289,7 @@ def xy_keys(body, width, depth, base, clearance, left, right, front, back):
     return body
 
 
-def z_slices(body, cuts, connectors):
+def z_slices(body, cuts, connectors, tag):
     """Körper an den Schnitthöhen teilen, Verbinder anbringen, jeden Teil auf z = 0 setzen."""
     if not cuts:
         yield to_tris(body)
@@ -244,8 +305,9 @@ def z_slices(body, cuts, connectors):
         if k > 0:                              # Unterseite: Löcher zum Teil darunter
             for hole in connectors[k - 1][2]:
                 part -= hole
+            part = label_underside(part, z0, f"{tag}z{k + 1}", connectors[k - 1][3])
         if k < len(cuts):                      # Oberseite: Löcher oder Zapfen
-            add, low, _ = connectors[k]
+            add, low = connectors[k][:2]
             for hole in low:
                 part -= hole
             for pin in add:
@@ -459,8 +521,10 @@ def write_stl(path, tris):
         f.write(bytes(80) + np.uint32(len(tris)).tobytes() + rec.tobytes())
 
 
-def main():
+def build_parser():
+    """Alle Parameter samt Standardwerten; auch für Assistenten und Oberflächen."""
     p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--version", action="version", version=f"SwissRelief3D {__version__}")
     p.add_argument("--center", required=True, nargs="+", help="'47.386,9.279' oder '2738000,1250000'")
     p.add_argument("--rotation", type=float, default=0, help="Grad, Richtung der Oberkante")
     p.add_argument("--scale", type=float, help="Massstabszahl, z. B. 2000")
@@ -486,72 +550,106 @@ def main():
     p.add_argument("--road-height", type=float, default=0.3)
     p.add_argument("--cache", type=Path, default=Path("cache"))
     p.add_argument("--out", type=Path, default=Path("output"))
-    a = p.parse_args()
+    return p
 
+
+def plan(a):
+    """Masse, Raster und Kacheln berechnen. Ohne Netz- und Dateizugriff, a bleibt unverändert."""
     scale, (w, h) = dimensions(a.scale, a.real, a.prnt)
     nx, ny = math.ceil(w / a.bed[0] - 1e-9), math.ceil(h / a.bed[1] - 1e-9)
-    if a.xy_key != "none":
+    if a.xy_key != "none":                  # Nasen brauchen Platz auf dem Druckbett
         if nx > 1:
             nx = math.ceil(w / (a.bed[0] - KEY_LEN) - 1e-9)
         if ny > 1:
             ny = math.ceil(h / (a.bed[1] - KEY_LEN) - 1e-9)
     step_x, step_y = math.ceil(w / nx / a.res), math.ceil(h / ny / a.res)
-    xs, ys = np.linspace(-w / 2, w / 2, nx * step_x + 1), np.linspace(-h / 2, h / 2, ny * step_y + 1)
-    print(f"Massstab 1:{scale:.0f}, {w:.0f} x {h:.0f} mm, {nx} x {ny} Kachel(n)")
-    if a.text_front and a.base < 8:
-        a.base = 8
-        print("Sockel für die Frontgravur auf 8 mm erhöht.")
-    a.cache.mkdir(exist_ok=True)
-    a.out.mkdir(exist_ok=True)
+    return SimpleNamespace(
+        scale=scale, w=w, h=h, nx=nx, ny=ny, step_x=step_x, step_y=step_y,
+        xs=np.linspace(-w / 2, w / 2, nx * step_x + 1),
+        ys=np.linspace(-h / 2, h / 2, ny * step_y + 1),
+        base=max(a.base, 8) if a.text_front else a.base,
+        frame=Frame(center(" ".join(a.center)), a.rotation, scale))
 
-    frame = Frame(center(" ".join(a.center)), a.rotation, scale)
-    e, n = frame.world(*np.meshgrid(xs, ys))
+
+def load(a, pl):
+    """Geodaten laden und die Höhenkarte aufbauen."""
+    a.cache.mkdir(parents=True, exist_ok=True)
+    e, n = pl.frame.world(*np.meshgrid(pl.xs, pl.ys))
     bbox = (e.min(), n.min(), e.max(), n.max())
-    ground = terrain(e, n, a.res * scale / 1000, a.cache)
+    ground = terrain(e, n, a.res * pl.scale / 1000, a.cache)
     zmin = ground.min()
-    height = a.base + (ground - zmin) * 1000 / scale * a.zfactor
+    height = pl.base + (ground - zmin) * 1000 / pl.scale * a.zfactor
     if a.roads:
-        add_roads(height, xs, ys, frame, bbox, a.cache, a.road_height)
+        add_roads(height, pl.xs, pl.ys, pl.frame, bbox, a.cache, a.road_height)
     if a.buildings:
-        add_buildings(height, ground, xs, ys, frame, buildings(bbox, a.cache),
-                      zmin, a.base, a.zfactor, scale)
+        add_buildings(height, ground, pl.xs, pl.ys, pl.frame, buildings(bbox, a.cache),
+                      zmin, pl.base, a.zfactor, pl.scale)
+    return height
 
-    name = slug(a.name or place_name(frame.c)) + f"_1-{scale:.0f}"
+
+def plan_cuts(a, pl, height):
+    """Z-Schnitt bestimmen. Schnell genug, um verschiedene Einstellungen auszuprobieren."""
+    limit = a.max_z - (PIN_H if a.z_joint == "pins" else 0)
+    tiles = []
+    for ty in range(pl.ny):
+        for tx in range(pl.nx):
+            part = height[ty * pl.step_y:(ty + 1) * pl.step_y + 1,
+                          tx * pl.step_x:(tx + 1) * pl.step_x + 1]
+            tiles.append((part.min(), part.max()))
+    cuts, mode = cut_planes(height.max(), tiles, limit, a.z_mode, max(20, pl.base + 2))
+    tall = [bool(cuts) and hi > limit for _, hi in tiles]
+    return SimpleNamespace(cuts=cuts, mode=mode, tall=tall)
+
+
+def export(a, pl, height, zc):
+    """Körper bauen und als STL schreiben. Gibt die Dateipfade zurück."""
+    a.out.mkdir(parents=True, exist_ok=True)
+    name = slug(a.name or place_name(pl.frame.c)) + f"_1-{pl.scale:.0f}"
     if a.rotation % 360:
         name += f"_r{a.rotation % 360:.0f}"
-    tiles = []
+    xs, ys, nx, ny = pl.xs, pl.ys, pl.nx, pl.ny
+    written = []
     for ty in range(ny):
         for tx in range(nx):
-            part = height[ty * step_y:(ty + 1) * step_y + 1, tx * step_x:(tx + 1) * step_x + 1]
-            tiles.append((part.min(), part.max()))
-    cuts, mode = cut_planes(height.max(), tiles, a.max_z - (PIN_H if a.z_joint == "pins" else 0), a.z_mode, max(20, a.base + 2))
-    info = f", Schnitt ({mode}) bei " + ", ".join(f"{c:.0f}" for c in cuts) + " mm" if cuts else ""
-    print(f"Höhe {height.max():.0f} mm{info}")
-
-    for ty in range(ny):
-        for tx in range(nx):
-            i, j = tx * step_x, ty * step_y
-            tile = solid(xs[i:i + step_x + 1], ys[j:j + step_y + 1],
-                         height[j:j + step_y + 1, i:i + step_x + 1])
+            i, j = tx * pl.step_x, ty * pl.step_y
+            width, depth = xs[i + pl.step_x] - xs[i], ys[j + pl.step_y] - ys[j]
+            tile = solid(xs[i:i + pl.step_x + 1], ys[j:j + pl.step_y + 1],
+                         height[j:j + pl.step_y + 1, i:i + pl.step_x + 1])
             front = None
             if a.text_front and ty == 0:       # Text läuft über die ganze Modellbreite
-                front = (a.text_front, 7, w * 0.9, a.base - 2)
-            number = f"  x{tx + 1}_y{ty + 1}" if nx * ny > 1 else ""
-            body = engrave(to_body(tile), xs[i + step_x] - xs[i], ys[j + step_y] - ys[j],
-                           front, a.text_bottom, a.base, w / 2 - (xs[i] - xs[0]), number)
-            tile_cuts = cuts if tiles[ty * nx + tx][1] > a.max_z - (PIN_H if a.z_joint == "pins" else 0) else []
+                front = (a.text_front, 7, pl.w * 0.9, pl.base - 2)
+            tile_cuts = zc.cuts if zc.tall[ty * nx + tx] else []
+            suffix = f"_x{tx + 1}_y{ty + 1}" if nx * ny > 1 else ""
+            tag = suffix[1:] + "_" if suffix else ""
+            number = f"  {tag}z1" if tile_cuts else f"  {suffix[1:]}" if suffix else ""
+            body = engrave(to_body(tile), width, depth, front, a.text_bottom, pl.base,
+                           pl.w / 2 - (xs[i] - xs[0]), number)
             connectors = joints(body, tile_cuts, a.z_joint, a.clearance)
             if a.xy_key != "none":
-                body = xy_keys(body, xs[i + step_x] - xs[i], ys[j + step_y] - ys[j], a.base,
-                               a.clearance, tx > 0, tx < nx - 1, ty > 0, ty < ny - 1)
-            for k, part in enumerate(z_slices(body, tile_cuts, connectors)):
+                body = xy_keys(body, width, depth, pl.base, a.clearance,
+                               tx > 0, tx < nx - 1, ty > 0, ty < ny - 1)
+            for k, part in enumerate(z_slices(body, tile_cuts, connectors, tag)):
                 if part is None:
                     continue
-                suffix = f"_x{tx + 1}_y{ty + 1}" if nx * ny > 1 else ""
-                suffix += f"_z{k + 1}" if tile_cuts else ""
-                path = a.out / f"{name}{suffix}.stl"
+                layer = f"_z{k + 1}" if tile_cuts else ""
+                path = a.out / f"{name}{suffix}{layer}.stl"
                 write_stl(path, part)
                 print("Geschrieben:", path)
+                written.append(path)
+    return written
+
+
+def main(argv=None):
+    a = build_parser().parse_args(argv)
+    pl = plan(a)
+    print(f"Massstab 1:{pl.scale:.0f}, {pl.w:.0f} x {pl.h:.0f} mm, {pl.nx} x {pl.ny} Kachel(n)")
+    if pl.base > a.base:
+        print("Sockel für die Frontgravur auf 8 mm erhöht.")
+    height = load(a, pl)
+    zc = plan_cuts(a, pl, height)
+    info = f", Schnitt ({zc.mode}) bei " + ", ".join(f"{c:.0f}" for c in zc.cuts) + " mm" if zc.cuts else ""
+    print(f"Höhe {height.max():.0f} mm{info}")
+    export(a, pl, height, zc)
     print("Datenquelle: Bundesamt für Landestopografie swisstopo")
 
 
