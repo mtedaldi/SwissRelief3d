@@ -2,7 +2,11 @@
 
 Format nach [Keep a Changelog](https://keepachangelog.com/de/), Versionen nach [Semantic Versioning](https://semver.org/lang/de/).
 
-## [Unveröffentlicht]
+## [0.3.2] – 2026-12-27
+
+### Behoben
+- Autobahnen, Autostrassen und Anschlüsse haben passende Breiten
+- Fähren, Autozüge, virtuelle Verbindungen und markierte Spuren werden nicht mehr gezeichnet
 
 ### Geändert
 - Dokumentation und Projektseite nachgeführt

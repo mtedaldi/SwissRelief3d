@@ -29,7 +29,7 @@ Von `--scale`, `--real` und `--print` gibst du genau zwei an.
 | Parameter | Standard | Bedeutung |
 |---|---|---|
 | `--buildings` | aus | Gebäude (swissBUILDINGS3D); Dachüberstände werden ausgefüllt |
-| `--roads` | aus | Strassen und Wege, Breite nach Klasse (mind. 0,8 mm), ohne Tunnel |
+| `--roads` | aus | Strassen und Wege, Breite nach Klasse (Autobahn 11 m je Fahrbahn, mind. 0,8 mm), ohne Tunnel und Fähren |
 | `--road-height` | 0.3 | Höhe der Strassen über dem Gelände in mm |
 | `--rails` | aus | Bahnlinien; ab ca. 0,9 mm Spurweite zwei Schienen, sonst ein Band |
 | `--rail-height` | 0.3 | Höhe der Schienen in mm |

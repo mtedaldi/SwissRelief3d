@@ -9,7 +9,7 @@ import requests
 import shapely
 from pyproj import Transformer
 
-__version__ = "0.3.0"
+__version__ = "0.3.2"
 
 STAC = "https://data.geo.admin.ch/api/stac/v1/collections/ch.swisstopo.{}/items"
 TO_WGS = Transformer.from_crs(2056, 4326, always_xy=True)
@@ -584,13 +584,35 @@ def rail_shapes(frame, bbox, cache):
     return shapely.union_all(shapes)
 
 
+# Breiten in m für Klassen ohne Zahl im Namen (Richtwerte je Fahrbahn); 0 = nicht zeichnen
+ROAD_WIDTHS = {
+    "autobahn": 11, "autostrasse": 10, "ausfahrt": 6, "einfahrt": 6, "zufahrt": 7,
+    "raststaette": 6, "dienstzufahrt": 3, "platz": 4, "klettersteig": 1,
+    "verbindung": 0,         # virtuelle Verbindung im Netz
+    "autozug": 0, "faehre": 0, "markierte spur": 0,      # keine sichtbare Strasse
+}
+
+
+def road_width(kind):
+    """Breite in m zur Objektart, None falls unbekannt."""
+    kind = kind.lower().replace("ä", "ae").replace("_", " ")
+    number = re.match(r"(\d+)m", kind)
+    return float(number[1]) if number else ROAD_WIDTHS.get(kind)
+
+
 def road_shapes(frame, bbox, cache):
-    parts = []
+    parts, unknown = [], set()
     for geom, f in tlm_features(bbox, cache, "strassen_strasse"):
         if "tunnel" in f.get("kunstbaute", ""):
             continue
-        m = re.match(r"(\d+)m", f["objektart"])
-        parts.append(to_model(geom, frame).buffer(max(float(m[1] if m else 4) / frame.m, 0.8) / 2))
+        width = road_width(f["objektart"])
+        if width is None:
+            unknown.add(f["objektart"])
+            width = 4
+        if width:
+            parts.append(to_model(geom, frame).buffer(max(width / frame.m, 0.8) / 2))
+    if unknown:
+        print("Hinweis: unbekannte Strassenklassen (4 m angenommen):", ", ".join(sorted(unknown)))
     return shapely.union_all(parts)
 
 

@@ -90,3 +90,11 @@ def test_all_parameters_documented():
     for action in relief.build_parser()._actions:
         flag = action.option_strings[-1]
         assert flag == "--help" or f"`{flag}`" in text, flag
+
+
+@pytest.mark.parametrize("kind, width", [
+    ("6m Strasse", 6), ("10m strasse", 10), ("1m Wegfragment", 1), ("Autobahn", 11),
+    ("Ausfahrt", 6), ("Raststätte", 6), ("Faehre", 0), ("Verbindung", 0), ("Neuartig", None),
+])
+def test_road_width(kind, width):
+    assert relief.road_width(kind) == width
