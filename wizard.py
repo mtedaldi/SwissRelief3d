@@ -47,8 +47,8 @@ HELP = {
     "center": "Mitte des Ausschnitts: GPS (47.249, 9.343, wie aus Google Maps) oder LV95 (E, N).",
     "way": "Aus zwei der drei Grössen Massstab, Gebiet und Druckgrösse ergibt sich die dritte.",
     "scale": "1:2000 heisst: 1 mm im Modell sind 2 m in der Natur.",
-    "real": "Breite x Höhe des Ausschnitts in Metern.",
-    "prnt": "Breite x Höhe des fertigen Modells in mm.",
+    "real": "Breite x Höhe des Ausschnitts in Metern. Eine Zahl = Quadrat.",
+    "prnt": "Breite x Höhe des fertigen Modells in mm. Eine Zahl = Quadrat.",
     "rotation": "Kompassrichtung, die am Modell 'oben' ist: 0 = Norden, 90 = Osten.",
     "bed": "Nutzbare Fläche deines Druckers. Ist das Modell grösser, teilt das Tool es in Kacheln.\n"
            "Soll der Slicer das Teilen übernehmen, gib ein riesiges Bett an (z. B. 10000x10000).",

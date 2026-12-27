@@ -17,7 +17,9 @@ TO_LV95 = Transformer.from_crs(4326, 2056, always_xy=True)
 
 
 def pair(text):
-    a, b = text.lower().split("x")
+    """'BxH'; eine einzelne Zahl ergibt ein Quadrat."""
+    parts = text.lower().split("x")
+    a, b = parts * 2 if len(parts) == 1 else parts
     return float(a), float(b)
 
 
@@ -528,9 +530,9 @@ def build_parser():
     p.add_argument("--center", required=True, nargs="+", help="'47.386,9.279' oder '2738000,1250000'")
     p.add_argument("--rotation", type=float, default=0, help="Grad, Richtung der Oberkante")
     p.add_argument("--scale", type=float, help="Massstabszahl, z. B. 2000")
-    p.add_argument("--real", type=pair, help="Ausschnitt in Metern, BxH")
-    p.add_argument("--print", dest="prnt", type=pair, help="Druckgrösse in mm, BxH")
-    p.add_argument("--bed", type=pair, default=(220, 220), help="Druckbett in mm, BxH")
+    p.add_argument("--real", type=pair, help="Ausschnitt in Metern, BxH oder eine Zahl (Quadrat)")
+    p.add_argument("--print", dest="prnt", type=pair, help="Druckgrösse in mm, BxH oder eine Zahl (Quadrat)")
+    p.add_argument("--bed", type=pair, default=(220, 220), help="Druckbett in mm, BxH oder eine Zahl (Quadrat)")
     p.add_argument("--max-z", type=float, default=250, help="max. Druckhöhe in mm")
     p.add_argument("--z-mode", choices=["auto", "low", "mid", "high"], default="auto",
                    help="Lage des waagrechten Schnitts")
