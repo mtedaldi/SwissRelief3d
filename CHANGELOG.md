@@ -7,6 +7,7 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/), Versionen nach [
 ### Geändert
 - Dokumentation und Projektseite nachgeführt
 - Tests laufen automatisch mit GitHub Actions
+![Mühlehorn am Walensee, 1:1000 (Daten: © swisstopo)](docs/muehlehorn.jpg)
 
 ## [0.3.1] - 2026-12-27
 
