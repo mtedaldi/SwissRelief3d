@@ -213,9 +213,11 @@ def joint_positions(body, z, kind, clearance):
         for option in kinds:
             radius, depth = options[option]
             safe = (body.slice(z + depth + 1.5) ^ piece).offset(-(radius + 1.5), mf.JoinType.Round)
-            if safe.is_empty():
+            # flächenlose Splitter aus dem Versatz verwerfen, sonst landen Verbinder daneben
+            solid_parts = [part for part in safe.decompose() if part.area() > 0.5]
+            if not solid_parts:
                 continue
-            points = np.vstack(safe.to_polygons())
+            points = np.vstack([ring for part in solid_parts for ring in part.to_polygons()])
             chosen = spread(points, count, 4 * radius + 4, taken)
             if chosen:
                 taken += chosen
