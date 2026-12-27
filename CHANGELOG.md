@@ -1,0 +1,28 @@
+# Änderungsprotokoll
+
+Format nach [Keep a Changelog](https://keepachangelog.com/de/), Versionen nach [Semantic Versioning](https://semver.org/lang/de/).
+
+## [Unveröffentlicht]
+
+### Geändert
+- `relief.py` in wiederverwendbare Funktionen aufgeteilt, Verhalten unverändert
+
+## [0.1.0] – 2026-12-27
+
+Erste Version. Im Slicer geprüft, noch nicht gedruckt.
+
+### Hinzugefügt
+- STL-Reliefs aus swissALTI3D, swissBUILDINGS3D 3.0 (CityGML) und swissTLM3D (Strassen und Wege)
+- Rotation, Massstab, reale Grösse, Druckgrösse, Überhöhung, Sockel, Raster
+- Automatische Kacheln in X/Y, Z-Schnitt mit `--z-mode` (`auto`, `low`, `mid`, `high`)
+- Verbinder zwischen Schichten (`--z-joint`: Dübel, Zapfen), Ausrichthilfe zwischen Kacheln (`--xy-key`), `--clearance`
+- Gravur: `--text-front`, `--text-bottom`, `© swisstopo`, Kachel- und Schichtnummer auch auf oberen Teilen
+- Dateinamen mit Ortschaft, Massstab und Drehung, `--name`
+- `--version`
+
+### Geändert
+- Koordinaten dürfen Leerzeichen enthalten (wie aus Google Maps kopiert)
+- Das swissTLM3D-ZIP wird nach dem Entpacken gelöscht
+
+### Behoben
+- Höchstens vier Verbinder pro losem Teilstück, mit Mindestabstand; bei Platzmangel Dübel statt Zapfen
