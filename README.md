@@ -2,6 +2,10 @@
 
 Druckbare 3D-Geländemodelle der Schweiz mit Gebäuden und Strassen, erzeugt aus swisstopo-Daten: swissALTI3D (Gelände), swissBUILDINGS3D 3.0 (Gebäude, CityGML) und swissTLM3D (Strassen und Wege).
 
+## Seiten
+Projektseite: https://mtedaldi.github.io/SwissRelief3d/
+Quellcode: https://github.com/mtedaldi/SwissRelief3d
+
 ## Installation
 
     python -m venv .venv && . .venv/bin/activate
@@ -32,6 +36,15 @@ Druckbare 3D-Geländemodelle der Schweiz mit Gebäuden und Strassen, erzeugt aus
 | `--base`, `--res` | Sockel und Raster in mm |
 | `--buildings`, `--roads` | Zusatzdaten |
 | `--road-height` | Erhöhung der Strassen in mm |
+| `--z-mode` | Schnitt über `--max-z`: `auto` (Standard), `low`, `mid`, `high` |
+| `--z-joint` | `dowels` (Standard, 1,75-mm-Filament), `pins`, `none` |
+| `--xy-key` | Ausrichthilfe im Sockel: `trapez` (Standard), `none` |
+| `--clearance` | Spiel der Verbinder in mm (Standard 0,2) |
+
+### Z-Schnitt
+Kacheln bis `--max-z` bleiben ganz. Höhere werden auf gemeinsamer Höhe
+geschnitten. `auto` wählt `low`, wenn die Schnittflächen Rechtecke sind,
+sonst `mid`.
 
 ## Grenzen
 

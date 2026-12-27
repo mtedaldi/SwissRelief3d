@@ -19,7 +19,10 @@ def pair(text):
 
 
 def center(text):
-    a, b = (float(v) for v in text.split(","))
+    parts = re.split(r"[,;\s]+", re.sub(r"['’]", "", text).strip(" ()"))
+    if len(parts) != 2:
+        sys.exit("--center erwartet zwei Zahlen, z. B. 47.386, 9.279")
+    a, b = map(float, parts)
     if a > 1_000_000:                     # LV95: E,N
         return a, b
     return TO_LV95.transform(b, a)        # WGS84: lat,lon
@@ -118,7 +121,7 @@ def engrave(body, width, depth_y, front, bottom, base, front_at, number):
     deep = 0.6
     lines = [t for t in (bottom, "© swisstopo" + number) if t]
     for k, text in enumerate(lines):
-        cs = lettering(text, 7, width * 0.9, 8)
+        cs = lettering(text, 7, min(width * 0.9, width - 14), 8)
         if cs:
             y = depth_y / 2 + (len(lines) - 1) * 5 - k * 10
             cs = cs.mirror((1, 0)).translate((width / 2, y))
@@ -151,17 +154,103 @@ def cut_planes(height, tiles, max_z, mode, min_part):
     return high, mode
 
 
-def z_slices(body, cuts):
-    """Körper an den Schnitthöhen waagrecht teilen, jeden Teil auf z = 0 setzen."""
+PIN_R, PIN_TIP, PIN_H = 3.0, 2.0, 4.0          # angedruckter Kegelstumpf
+DOWEL_D, DOWEL_DEPTH = 1.75, 5.0               # Dübel aus 1,75-mm-Filament
+KEY_WIDE, KEY_TIP, KEY_LEN = 16.0, 10.0, 4.0   # Ausricht-Nasen im Sockel
+
+
+def joint_positions(body, z, radius, depth):
+    """Bis zu vier weit auseinanderliegende Punkte pro Schnittfläche, mit genug Material rundum."""
+    import manifold3d as mf
+    safe = body.slice(z + depth + 1.5).offset(-(radius + 1.5), mf.JoinType.Round)
+    found = []
+    for island in safe.decompose():
+        pts = np.vstack(island.to_polygons())
+        chosen = []
+        for direction in ((1, 1), (-1, -1), (1, -1), (-1, 1)):
+            q = pts[np.argmax(pts @ direction)]
+            if all(np.linalg.norm(q - o) > 4 * radius + 2 for o in chosen):
+                chosen.append(q)
+        found += chosen
+    missing = len(body.slice(z + 0.01).decompose()) - len(safe.decompose())
+    if missing > 0 or len(found) < 2:
+        print(f"Hinweis: Schnitt bei {z:.0f} mm: nur {len(found)} Verbinder, "
+              "kleine Stücke von Hand ausrichten.")
+    return found
+
+
+def joints(body, cuts, kind, clearance):
+    """Pro Schnitt: (Zapfen für unten, Aussparung unten, Aussparung oben)."""
+    import manifold3d as mf
+    result = []
+    for z in cuts:
+        add, low, up = [], [], []
+        if kind == "dowels":
+            r = DOWEL_D / 2 + clearance
+            for x, y in joint_positions(body, z, r, DOWEL_DEPTH):
+                hole = mf.Manifold.cylinder(2 * DOWEL_DEPTH + 1, r, r, 24)
+                hole = hole.translate((x, y, z - DOWEL_DEPTH - 0.5))
+                low.append(hole)
+                up.append(hole)
+        elif kind == "pins":
+            for x, y in joint_positions(body, z, PIN_R + clearance, PIN_H + 0.5):
+                pin = mf.Manifold.cylinder(PIN_H + 0.1, PIN_R, PIN_TIP, 32)
+                add.append(pin.translate((x, y, z - 0.1)))
+                socket = mf.Manifold.cylinder(PIN_H + 0.6, PIN_R + clearance, PIN_TIP + clearance, 32)
+                up.append(socket.translate((x, y, z - 0.1)))
+        result.append((add, low, up))
+    return result
+
+
+def xy_keys(body, width, depth, base, clearance, left, right, front, back):
+    """Trapez-Nasen rechts/hinten, Vertiefungen links/vorne; nur an Innenkanten."""
+    import manifold3d as mf
+    height = max(base - 1.0, 1.5)
+
+    def key(grow):
+        shape = mf.CrossSection([[(-0.1, -KEY_WIDE / 2), (KEY_LEN, -KEY_TIP / 2),
+                                  (KEY_LEN, KEY_TIP / 2), (-0.1, KEY_WIDE / 2)]])
+        return shape.offset(grow, mf.JoinType.Miter) if grow else shape
+
+    def spots(length):
+        return [length / 4, 3 * length / 4] if length >= 80 else [length / 2]
+
+    for y in spots(depth):
+        if right:
+            body += key(0).extrude(height).translate((width, y, 0))
+        if left:
+            body -= key(clearance).extrude(height + 0.4).translate((0, y, -0.1))
+    for x in spots(width):
+        if back:
+            body += key(0).rotate(90).extrude(height).translate((x, depth, 0))
+        if front:
+            body -= key(clearance).rotate(90).extrude(height + 0.4).translate((x, 0, -0.1))
+    return body
+
+
+def z_slices(body, cuts, connectors):
+    """Körper an den Schnitthöhen teilen, Verbinder anbringen, jeden Teil auf z = 0 setzen."""
     if not cuts:
         yield to_tris(body)
         return
     edges = [0, *cuts, math.inf]
-    for z0, z1 in zip(edges, edges[1:]):
+    for k, (z0, z1) in enumerate(zip(edges, edges[1:])):
         part = body.trim_by_plane((0, 0, 1), z0)
         if z1 < math.inf:
             part = part.trim_by_plane((0, 0, -1), -z1)
-        yield None if part.is_empty() else to_tris(part.translate((0, 0, -z0)))
+        if part.is_empty():
+            yield None
+            continue
+        if k > 0:                              # Unterseite: Löcher zum Teil darunter
+            for hole in connectors[k - 1][2]:
+                part -= hole
+        if k < len(cuts):                      # Oberseite: Löcher oder Zapfen
+            add, low, _ = connectors[k]
+            for hole in low:
+                part -= hole
+            for pin in add:
+                part += pin
+        yield to_tris(part.translate((0, 0, -z0)))
 
 
 def stac_assets(collection, bbox):
@@ -372,7 +461,7 @@ def write_stl(path, tris):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--center", required=True, help="'47.386,9.279' oder '2738000,1250000'")
+    p.add_argument("--center", required=True, nargs="+", help="'47.386,9.279' oder '2738000,1250000'")
     p.add_argument("--rotation", type=float, default=0, help="Grad, Richtung der Oberkante")
     p.add_argument("--scale", type=float, help="Massstabszahl, z. B. 2000")
     p.add_argument("--real", type=pair, help="Ausschnitt in Metern, BxH")
@@ -381,6 +470,11 @@ def main():
     p.add_argument("--max-z", type=float, default=250, help="max. Druckhöhe in mm")
     p.add_argument("--z-mode", choices=["auto", "low", "mid", "high"], default="auto",
                    help="Lage des waagrechten Schnitts")
+    p.add_argument("--z-joint", choices=["dowels", "pins", "none"], default="dowels",
+                   help="Verbindung gestapelter Teile")
+    p.add_argument("--xy-key", choices=["trapez", "none"], default="trapez",
+                   help="Ausrichthilfe zwischen Kacheln")
+    p.add_argument("--clearance", type=float, default=0.2, help="Spiel der Verbinder in mm")
     p.add_argument("--name", help="Dateiname statt Ortsname")
     p.add_argument("--text-front", help="Gravur auf der Vorderseite")
     p.add_argument("--text-bottom", help="Gravur auf der Unterseite (zusätzlich zu © swisstopo)")
@@ -396,6 +490,11 @@ def main():
 
     scale, (w, h) = dimensions(a.scale, a.real, a.prnt)
     nx, ny = math.ceil(w / a.bed[0] - 1e-9), math.ceil(h / a.bed[1] - 1e-9)
+    if a.xy_key != "none":
+        if nx > 1:
+            nx = math.ceil(w / (a.bed[0] - KEY_LEN) - 1e-9)
+        if ny > 1:
+            ny = math.ceil(h / (a.bed[1] - KEY_LEN) - 1e-9)
     step_x, step_y = math.ceil(w / nx / a.res), math.ceil(h / ny / a.res)
     xs, ys = np.linspace(-w / 2, w / 2, nx * step_x + 1), np.linspace(-h / 2, h / 2, ny * step_y + 1)
     print(f"Massstab 1:{scale:.0f}, {w:.0f} x {h:.0f} mm, {nx} x {ny} Kachel(n)")
@@ -405,7 +504,7 @@ def main():
     a.cache.mkdir(exist_ok=True)
     a.out.mkdir(exist_ok=True)
 
-    frame = Frame(center(a.center), a.rotation, scale)
+    frame = Frame(center(" ".join(a.center)), a.rotation, scale)
     e, n = frame.world(*np.meshgrid(xs, ys))
     bbox = (e.min(), n.min(), e.max(), n.max())
     ground = terrain(e, n, a.res * scale / 1000, a.cache)
@@ -425,7 +524,7 @@ def main():
         for tx in range(nx):
             part = height[ty * step_y:(ty + 1) * step_y + 1, tx * step_x:(tx + 1) * step_x + 1]
             tiles.append((part.min(), part.max()))
-    cuts, mode = cut_planes(height.max(), tiles, a.max_z, a.z_mode, max(20, a.base + 2))
+    cuts, mode = cut_planes(height.max(), tiles, a.max_z - (PIN_H if a.z_joint == "pins" else 0), a.z_mode, max(20, a.base + 2))
     info = f", Schnitt ({mode}) bei " + ", ".join(f"{c:.0f}" for c in cuts) + " mm" if cuts else ""
     print(f"Höhe {height.max():.0f} mm{info}")
 
@@ -440,8 +539,12 @@ def main():
             number = f"  x{tx + 1}_y{ty + 1}" if nx * ny > 1 else ""
             body = engrave(to_body(tile), xs[i + step_x] - xs[i], ys[j + step_y] - ys[j],
                            front, a.text_bottom, a.base, w / 2 - (xs[i] - xs[0]), number)
-            tile_cuts = cuts if tiles[ty * nx + tx][1] > a.max_z else []
-            for k, part in enumerate(z_slices(body, tile_cuts)):
+            tile_cuts = cuts if tiles[ty * nx + tx][1] > a.max_z - (PIN_H if a.z_joint == "pins" else 0) else []
+            connectors = joints(body, tile_cuts, a.z_joint, a.clearance)
+            if a.xy_key != "none":
+                body = xy_keys(body, xs[i + step_x] - xs[i], ys[j + step_y] - ys[j], a.base,
+                               a.clearance, tx > 0, tx < nx - 1, ty > 0, ty < ny - 1)
+            for k, part in enumerate(z_slices(body, tile_cuts, connectors)):
                 if part is None:
                     continue
                 suffix = f"_x{tx + 1}_y{ty + 1}" if nx * ny > 1 else ""
