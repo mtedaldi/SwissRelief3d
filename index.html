@@ -5,16 +5,30 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SwissRelief3D</title>
 <style>
-:root{color-scheme:light dark}
-body{font-family:system-ui,sans-serif;line-height:1.6;max-width:40rem;margin:auto;padding:2rem 1rem;border-top:6px solid #c8102e}
-pre{overflow-x:auto;padding:1rem;border:1px solid #8886}
+:root{color-scheme:light dark;--rot:#c8102e}
+body{font-family:system-ui,sans-serif;line-height:1.6;max-width:42rem;margin:auto;padding:2rem 1rem;border-top:6px solid var(--rot)}
+pre{overflow-x:auto;padding:1rem;border:1px solid #8886;border-radius:6px}
+a{color:inherit;text-decoration-color:var(--rot)}
 </style>
 </head>
 <body>
 <h1>SwissRelief3D</h1>
-<p>Ein Python-Werkzeug, das aus swisstopo-Daten druckbare Reliefs mit Gebäuden und Strassen erzeugt, bei Bedarf in X, Y und Z gekachelt, mit Gravur im Sockel.</p>
-<pre><code>python relief.py --center 47.386,9.279 --real 400x400 --print 200x200 --buildings</code></pre>
-<p>Installation und Parameter stehen in der <a href="README.md">README</a>.</p>
-<p>Mit KI-Unterstützung (Claude) erstellt. Geodaten: Bundesamt für Landestopografie swisstopo.</p>
+<p>Druckbare 3D-Geländemodelle der Schweiz, erzeugt aus den offenen Daten von swisstopo.</p>
+<h2>Was drin ist</h2>
+<ul>
+<li>Gelände, Gebäude, Strassen, Bahnlinien und Gewässer</li>
+<li>Kacheln in X, Y und Z mit Ausrichthilfen und Verbindern</li>
+<li>Gravur im Sockel und ein Assistent im Terminal</li>
+</ul>
+<h2>Loslegen</h2>
+<pre><code>git clone https://github.com/mtedaldi/SwissRelief3d.git
+cd SwissRelief3d
+python3 -m venv .venv &amp;&amp; . .venv/bin/activate
+pip install -r requirements.txt
+python wizard.py</code></pre>
+<p><a href="https://github.com/mtedaldi/SwissRelief3d#readme">README</a> ·
+<a href="https://github.com/mtedaldi/SwissRelief3d/blob/main/docs/PARAMETER.md">Alle Parameter</a> ·
+<a href="https://github.com/mtedaldi/SwissRelief3d">Quellcode</a></p>
+<p><small>Code: MIT, mit KI-Unterstützung (Claude) erstellt. Geodaten: © swisstopo. Kein offizielles Angebot von swisstopo.</small></p>
 </body>
 </html>
