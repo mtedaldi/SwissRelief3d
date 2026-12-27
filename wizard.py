@@ -71,10 +71,15 @@ HELP = {
 }
 
 
-def ask(key, question, default=None, convert=str, empty=False):
+def ask(key, question, default=None, convert=str, empty=False, choices=None):
     if isinstance(default, float):
         default = f"{default:g}"
-    hint = f" [{default}]" if default not in (None, "") else ""
+    extra = "?" if key == "center" else "?/z"     # ganz am Anfang gibt es kein Zurück
+    if choices:                                   # der Standardwert ist gross geschrieben
+        hint = f" [{choices}/{extra}]"
+    else:
+        hint = f" [{default}]" if default not in (None, "") else ""
+        hint += f" ({extra})"
     while True:
         text = input(f"{question}{hint}: ").strip()
         if text == "?":
@@ -97,7 +102,7 @@ def yes(key, question, default=True):
         if text[:1].lower() in ("j", "y", "n"):
             return text[:1].lower() != "n"
         raise ValueError("Bitte j oder n.")
-    return ask(key, f"{question} (j/n)", "j" if default else "n", parse)
+    return ask(key, question, "j" if default else "n", parse, choices="J/n" if default else "j/N")
 
 
 def optional(key, question, default):
