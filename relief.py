@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """SwissRelief3D: druckbare STL-Reliefs aus swisstopo-Daten."""
-import argparse, math, re, sys, unicodedata, zipfile
+import argparse, math, re, sys, time, unicodedata, zipfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from types import SimpleNamespace
@@ -9,11 +9,31 @@ import requests
 import shapely
 from pyproj import Transformer
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 STAC = "https://data.geo.admin.ch/api/stac/v1/collections/ch.swisstopo.{}/items"
 TO_WGS = Transformer.from_crs(2056, 4326, always_xy=True)
 TO_LV95 = Transformer.from_crs(4326, 2056, always_xy=True)
+
+
+_start = time.monotonic()
+
+
+def restart_clock():
+    global _start
+    _start = time.monotonic()
+
+
+def step(text):
+    """Arbeitsschritt mit verstrichener Zeit (min:s) melden."""
+    m, sec = divmod(int(time.monotonic() - _start), 60)
+    print(f"[{m:02d}:{sec:02d}] {text}", flush=True)
+
+
+def counter(text, done=False):
+    """Laufende Zeile überschreiben, nur in einem echten Terminal."""
+    if sys.stdout.isatty():
+        print(f"\r        {text}   ", end="\n" if done else "", flush=True)
 
 
 def pair(text):
@@ -83,10 +103,10 @@ def slug(text):
     return re.sub(r"[^a-z0-9]+", "-", text).strip("-") or "relief"
 
 
-def to_body(tris):
+def to_body(verts, faces):
+    """Ecken und Dreiecke direkt übernehmen; doppelte Ecken suchen wäre sehr langsam."""
     import manifold3d as mf
-    verts, idx = np.unique(tris.reshape(-1, 3).astype(np.float32), axis=0, return_inverse=True)
-    body = mf.Manifold(mf.Mesh(vert_properties=verts, tri_verts=idx.reshape(-1, 3).astype(np.uint32)))
+    body = mf.Manifold(mf.Mesh(vert_properties=verts.astype(np.float32), tri_verts=faces.astype(np.uint32)))
     if body.is_empty():
         sys.exit(f"Körper ist nicht wasserdicht: {body.status()}")
     return body
@@ -349,9 +369,13 @@ def download(url, cache):
         tmp = path.with_suffix(path.suffix + ".part")
         with requests.get(url, stream=True, timeout=60) as r:
             r.raise_for_status()
+            total, got = int(r.headers.get("content-length", 0)), 0
             with open(tmp, "wb") as f:
                 for chunk in r.iter_content(1 << 20):
                     f.write(chunk)
+                    got += len(chunk)
+                    counter(f"{got * 100 // total} %" if total else f"{got >> 20} MB")
+            counter("Download fertig", True)
         tmp.rename(path)
     return path
 
@@ -452,6 +476,7 @@ def burn(height, xs, ys, tri):
 def add_buildings(height, ground, xs, ys, frame, blist, zmin, base, zf, scale):
     import mapbox_earcut as earcut
     s = 1000 / scale
+    count = 0
     for rings in blist:
         pts = np.vstack(rings)
         u, v = frame.model(pts[:, 0], pts[:, 1])
@@ -459,6 +484,9 @@ def add_buildings(height, ground, xs, ys, frame, blist, zmin, base, zf, scale):
             continue
         i = np.clip(np.searchsorted(xs, u), 0, len(xs) - 1)
         j = np.clip(np.searchsorted(ys, v), 0, len(ys) - 1)
+        count += 1
+        if count % 50 == 0:
+            counter(f"{count} Gebäude")
         zg = ground[j, i].min()                 # Geländepunkt unter dem Gebäude
         foot = base + (zg - zmin) * s * zf      # nur das Gelände wird überhöht
         for ring in rings:
@@ -468,10 +496,11 @@ def add_buildings(height, ground, xs, ys, frame, blist, zmin, base, zf, scale):
             p = np.column_stack([xy, foot + (ring[:, 2] - zg) * s])
             for t in tris.reshape(-1, 3):
                 burn(height, xs, ys, p[t])
+    counter(f"{count} Gebäude", True)
 
 
-def add_roads(height, xs, ys, frame, bbox, cache, raise_mm):
-    import pyogrio
+def tlm_gpkg(bbox, cache):
+    """Pfad zum landesweiten swissTLM3D-GeoPackage, bei Bedarf herunterladen."""
     urls = newest(stac_assets("swisstlm3d", bbox), r"_(\d{4}-\d{2})(.*)\.gpkg\.zip$")
     if not urls:
         sys.exit("swissTLM3D-GeoPackage nicht gefunden.")
@@ -481,37 +510,128 @@ def add_roads(height, xs, ys, frame, bbox, cache, raise_mm):
         archive = download(url, cache)
         unzip(archive)
         archive.unlink()                    # spart mehrere GB
-    gpkg = next(folder.rglob("*.gpkg"))
-    layer = next(n for n, _ in pyogrio.list_layers(gpkg) if "strassen_strasse" in n.lower())
-    meta, _, geoms, data = pyogrio.raw.read(gpkg, layer=layer, bbox=bbox)
-    fields = {name.lower(): col for name, col in zip(meta["fields"], data)}
-    parts = []
-    for k, line in enumerate(shapely.from_wkb(geoms)):
-        if "tunnel" in str(fields.get("kunstbaute", [""] * len(geoms))[k]).lower():
+    return next(folder.rglob("*.gpkg"))
+
+
+def tlm_features(bbox, cache, layer_part):
+    """(Geometrie, Attribute) aller Objekte einer Ebene im Ausschnitt."""
+    import pyogrio
+    gpkg = tlm_gpkg(bbox, cache)
+    layers = [n for n, _ in pyogrio.list_layers(gpkg) if layer_part in n.lower()]
+    if not layers:
+        sys.exit(f"Ebene '{layer_part}' fehlt im swissTLM3D.")
+    meta, _, geoms, data = pyogrio.raw.read(gpkg, layer=layers[0], bbox=bbox)
+    names = [name.lower() for name in meta["fields"]]
+    for k, geom in enumerate(shapely.from_wkb(geoms)):
+        yield geom, {name: str(col[k]).lower() for name, col in zip(names, data)}
+
+
+def to_model(geom, frame):
+    return shapely.transform(shapely.force_2d(geom),
+                             lambda c: np.column_stack(frame.model(c[:, 0], c[:, 1])))
+
+
+def cells(shapes, xs, ys):
+    """Rasterpunkte, die in einer der Flächen liegen."""
+    if not shapes:
+        return np.zeros((len(ys), len(xs)), bool)
+    area = shapely.union_all(shapes)
+    shapely.prepare(area)
+    return shapely.contains_xy(area, *np.meshgrid(xs, ys))
+
+
+def add_water(height, ground, xs, ys, frame, bbox, cache, depth, zmin, base, zf, scale):
+    """Seen eben auf Uferhöhe (leicht vertieft), Fliessgewässer als flache Rinne."""
+    lake_cells = np.zeros(height.shape, bool)
+    for geom, f in tlm_features(bbox, cache, "bodenbedeckung"):
+        if not ("stehend" in f.get("objektart", "") or f.get("objektart") == "10"):
             continue
-        m = re.match(r"(\d+)m", str(fields["objektart"][k]))
-        width = max(float(m[1] if m else 4) * 1000 / (frame.m * 1000), 0.8)
-        model = shapely.transform(shapely.force_2d(line),
-                                  lambda c: np.column_stack(frame.model(c[:, 0], c[:, 1])))
-        parts.append(model.buffer(width / 2))
-    if parts:
-        roads = shapely.union_all(parts)
-        shapely.prepare(roads)
-        height[shapely.contains_xy(roads, *np.meshgrid(xs, ys))] += raise_mm
+        inside = cells([to_model(geom, frame)], xs, ys)
+        if not inside.any():
+            continue
+        z = shapely.get_coordinates(geom, include_z=True)[:, 2]
+        level = np.median(z) if np.isfinite(z).all() else np.median(ground[inside])
+        height[inside] = max(base + (level - zmin) * 1000 / scale * zf - depth, 1.0)
+        lake_cells |= inside
+    streams = []
+    for geom, f in tlm_features(bbox, cache, "fliessgewaesser"):
+        if any("unterirdisch" in value for value in f.values()):
+            continue
+        streams.append(to_model(geom, frame).buffer(0.4))
+    height[cells(streams, xs, ys) & ~lake_cells] -= depth
+
+
+GAUGES = {"normalspur": 1.435, "0": 1.435, "4": 1.435, "kleinbahn": 0.6, "5": 0.6}   # sonst Meterspur
+
+
+def rail_shapes(frame, bbox, cache):
+    """Zwei Schienen, wenn die Spur breit genug zum Drucken ist, sonst ein Band."""
+    shapes = []
+    for geom, f in tlm_features(bbox, cache, "eisenbahn"):
+        if "tunnel" in f.get("kunstbaute", ""):
+            continue
+        kind = f.get("objektart", "")
+        gauge = next((v for k, v in GAUGES.items() if kind == k or (len(k) > 1 and kind.startswith(k))), 1.0)
+        width = gauge / frame.m                 # Spurweite in mm im Modell
+        line = to_model(geom, frame)
+        if width >= 0.9:
+            for side in (width / 2, -width / 2):
+                shapes.append(line.offset_curve(side).buffer(0.2))
+        else:
+            shapes.append(line.buffer(0.4))
+    return shapely.union_all(shapes)
+
+
+def road_shapes(frame, bbox, cache):
+    parts = []
+    for geom, f in tlm_features(bbox, cache, "strassen_strasse"):
+        if "tunnel" in f.get("kunstbaute", ""):
+            continue
+        m = re.match(r"(\d+)m", f["objektart"])
+        parts.append(to_model(geom, frame).buffer(max(float(m[1] if m else 4) / frame.m, 0.8) / 2))
+    return shapely.union_all(parts)
+
+
+def drape(body, xs, ys, surface, shape, raise_mm):
+    """Flächen mit glatten Kanten dem Gelände folgend um raise_mm aufsetzen."""
+    import manifold3d as mf
+    from shapely.geometry.polygon import orient
+    area = shapely.intersection(shape, shapely.box(xs[0], ys[0], xs[-1], ys[-1]))
+    area = shapely.simplify(area, 0.02)
+    rings = []
+    for part in shapely.get_parts(area):
+        if part.geom_type == "Polygon" and part.area > 0.01:
+            part = orient(part, 1.0)
+            for ring in [part.exterior, *part.interiors]:
+                rings.append(np.asarray(ring.coords)[:-1] - (xs[0], ys[0]))
+    if not rings:
+        return body
+    low = max(surface.min() - 0.5, 0.5)
+    prism = mf.CrossSection(rings).extrude(surface.max() + raise_mm + 1 - low).translate((0, 0, low))
+    return body + (to_body(*solid_mesh(xs, ys, surface + raise_mm)) ^ prism)
+
+
+def solid_mesh(xs, ys, h):
+    """Wasserdichter Körper aus Höhenkarte h[j, i] als (Ecken, Dreiecke); Boden bei z = 0."""
+    gx, gy = np.meshgrid(xs - xs[0], ys - ys[0])
+    top = np.stack([gx, gy, h], axis=-1).reshape(-1, 3)
+    ids = np.arange(h.size).reshape(h.shape)
+    a, b = ids[:-1, :-1].ravel(), ids[:-1, 1:].ravel()
+    c, d = ids[1:, 1:].ravel(), ids[1:, :-1].ravel()
+    rim = np.concatenate([ids[0, :-1], ids[:-1, -1], ids[-1, :0:-1], ids[:0:-1, 0]])
+    nxt = np.roll(rim, -1)
+    low = h.size + np.arange(len(rim))          # Randecken auf dem Boden
+    low_nxt = np.roll(low, -1)
+    mid = np.full(len(rim), h.size + len(rim))  # Mitte des Bodens
+    verts = np.vstack([top, top[rim] * [1, 1, 0], [gx[0, -1] / 2, gy[-1, 0] / 2, 0]])
+    faces = [(a, b, c), (a, c, d), (low, low_nxt, nxt), (low, nxt, rim), (mid, low_nxt, low)]
+    return verts, np.concatenate([np.stack(f, axis=1) for f in faces])
 
 
 def solid(xs, ys, h):
-    """Wasserdichter Körper aus Höhenkarte h[j, i]; Boden bei z = 0."""
-    gx, gy = np.meshgrid(xs - xs[0], ys - ys[0])
-    top = np.stack([gx, gy, h], axis=-1)
-    a, b = top[:-1, :-1].reshape(-1, 3), top[:-1, 1:].reshape(-1, 3)
-    c, d = top[1:, 1:].reshape(-1, 3), top[1:, :-1].reshape(-1, 3)
-    rim = np.concatenate([top[0, :-1], top[:-1, -1], top[-1, :0:-1], top[:0:-1, 0]])
-    nxt = np.roll(rim, -1, axis=0)
-    low, low_nxt = rim * [1, 1, 0], nxt * [1, 1, 0]
-    mid = np.broadcast_to([gx[0, -1] / 2, gy[-1, 0] / 2, 0], rim.shape)
-    faces = [(a, b, c), (a, c, d), (low, low_nxt, nxt), (low, nxt, rim), (mid, low_nxt, low)]
-    return np.concatenate([np.stack(f, axis=1) for f in faces])
+    """Wie solid_mesh, als Dreiecksliste (N x 3 x 3)."""
+    verts, faces = solid_mesh(xs, ys, h)
+    return verts[faces]
 
 
 def write_stl(path, tris):
@@ -550,6 +670,10 @@ def build_parser():
     p.add_argument("--buildings", action="store_true")
     p.add_argument("--roads", action="store_true")
     p.add_argument("--road-height", type=float, default=0.3)
+    p.add_argument("--water", action="store_true", help="Seen eben, Flüsse als Rinne")
+    p.add_argument("--water-depth", type=float, default=0.4)
+    p.add_argument("--rails", action="store_true", help="Bahnlinien")
+    p.add_argument("--rail-height", type=float, default=0.3)
     p.add_argument("--cache", type=Path, default=Path("cache"))
     p.add_argument("--out", type=Path, default=Path("output"))
     return p
@@ -575,15 +699,28 @@ def plan(a):
 
 def load(a, pl):
     """Geodaten laden und die Höhenkarte aufbauen."""
+    restart_clock()                        # Wartezeit im Assistenten nicht mitzählen
     a.cache.mkdir(parents=True, exist_ok=True)
     e, n = pl.frame.world(*np.meshgrid(pl.xs, pl.ys))
     bbox = (e.min(), n.min(), e.max(), n.max())
+    step("Gelände laden")
     ground = terrain(e, n, a.res * pl.scale / 1000, a.cache)
     zmin = ground.min()
     height = pl.base + (ground - zmin) * 1000 / pl.scale * a.zfactor
+    if a.water:
+        step("Gewässer")
+        add_water(height, ground, pl.xs, pl.ys, pl.frame, bbox, a.cache, a.water_depth,
+                  zmin, pl.base, a.zfactor, pl.scale)
+    # Bahn und Strassen bleiben Vektoren und werden erst beim Export aufgesetzt
+    pl.surface, pl.overlays = height.copy(), []
+    if a.rails:
+        step("Bahnlinien lesen")
+        pl.overlays.append((rail_shapes(pl.frame, bbox, a.cache), a.rail_height))
     if a.roads:
-        add_roads(height, pl.xs, pl.ys, pl.frame, bbox, a.cache, a.road_height)
+        step("Strassen lesen")
+        pl.overlays.append((road_shapes(pl.frame, bbox, a.cache), a.road_height))
     if a.buildings:
+        step("Gebäude einbauen")
         add_buildings(height, ground, pl.xs, pl.ys, pl.frame, buildings(bbox, a.cache),
                       zmin, pl.base, a.zfactor, pl.scale)
     return height
@@ -605,6 +742,7 @@ def plan_cuts(a, pl, height):
 
 def export(a, pl, height, zc):
     """Körper bauen und als STL schreiben. Gibt die Dateipfade zurück."""
+    restart_clock()                        # Wartezeit im Assistenten nicht mitzählen
     a.out.mkdir(parents=True, exist_ok=True)
     name = slug(a.name or place_name(pl.frame.c)) + f"_1-{pl.scale:.0f}"
     if a.rotation % 360:
@@ -615,7 +753,7 @@ def export(a, pl, height, zc):
         for tx in range(nx):
             i, j = tx * pl.step_x, ty * pl.step_y
             width, depth = xs[i + pl.step_x] - xs[i], ys[j + pl.step_y] - ys[j]
-            tile = solid(xs[i:i + pl.step_x + 1], ys[j:j + pl.step_y + 1],
+            tile = solid_mesh(xs[i:i + pl.step_x + 1], ys[j:j + pl.step_y + 1],
                          height[j:j + pl.step_y + 1, i:i + pl.step_x + 1])
             front = None
             if a.text_front and ty == 0:       # Text läuft über die ganze Modellbreite
@@ -624,12 +762,27 @@ def export(a, pl, height, zc):
             suffix = f"_x{tx + 1}_y{ty + 1}" if nx * ny > 1 else ""
             tag = suffix[1:] + "_" if suffix else ""
             number = f"  {tag}z1" if tile_cuts else f"  {suffix[1:]}" if suffix else ""
-            body = engrave(to_body(tile), width, depth, front, a.text_bottom, pl.base,
+            label = f"Kachel {ty * nx + tx + 1}/{nx * ny}: "
+            step(label + "Körper bauen")
+            body = to_body(*tile)
+            if pl.overlays:
+                step(label + "Bahn/Strassen aufsetzen")
+            layers = {}                        # gleiche Höhe: nur einmal aufsetzen
+            for shape, raise_mm in pl.overlays:
+                layers.setdefault(raise_mm, []).append(shape)
+            for raise_mm, shapes in layers.items():
+                body = drape(body, xs[i:i + pl.step_x + 1], ys[j:j + pl.step_y + 1],
+                             pl.surface[j:j + pl.step_y + 1, i:i + pl.step_x + 1],
+                             shapely.union_all(shapes), raise_mm)
+                body.num_tri()      # manifold rechnet sonst erst später; so stimmt die Zeitangabe
+            step(label + "Gravur und Verbinder")
+            body = engrave(body, width, depth, front, a.text_bottom, pl.base,
                            pl.w / 2 - (xs[i] - xs[0]), number)
             connectors = joints(body, tile_cuts, a.z_joint, a.clearance)
             if a.xy_key != "none":
                 body = xy_keys(body, width, depth, pl.base, a.clearance,
                                tx > 0, tx < nx - 1, ty > 0, ty < ny - 1)
+            step(label + "STL schreiben")
             for k, part in enumerate(z_slices(body, tile_cuts, connectors, tag)):
                 if part is None:
                     continue
@@ -652,6 +805,7 @@ def main(argv=None):
     info = f", Schnitt ({zc.mode}) bei " + ", ".join(f"{c:.0f}" for c in zc.cuts) + " mm" if zc.cuts else ""
     print(f"Höhe {height.max():.0f} mm{info}")
     export(a, pl, height, zc)
+    step("Fertig")
     print("Datenquelle: Bundesamt für Landestopografie swisstopo")
 
 

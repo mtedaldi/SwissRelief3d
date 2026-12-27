@@ -2,8 +2,16 @@
 
 Format nach [Keep a Changelog](https://keepachangelog.com/de/), Versionen nach [Semantic Versioning](https://semver.org/lang/de/).
 
-### [Unveröffentlicht]
+
+## [0.3.0] – 2026-12-27
+
+### Hinzugefügt
+- Gewässer (`--water`, `--water-depth`): ebene Seen, Flussrinnen
+- Bahnlinien (`--rails`, `--rail-height`)
+- Beide auch im Assistenten
+- Bahnlinien und Strassen haben glatte Kanten (Vektorkörper statt Raster)
 - Im Assistenten: `?` für Erklärungen, `z` für eine Frage zurück
+- Fortschrittsanzeige mit Zeitangaben
 
 ## [0.2.0] – 2026-12-27
 
