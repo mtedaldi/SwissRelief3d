@@ -312,6 +312,7 @@ def main():
         args = parse(values)
         pl, height = model(values)
         relief.export(args, pl, height, relief.plan_cuts(args, pl, height))
+        relief.summary()
         print("Datenquelle: Bundesamt für Landestopografie swisstopo")
 
 

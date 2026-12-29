@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """SwissRelief3D: druckbare STL-Reliefs aus swisstopo-Daten."""
-import argparse, math, re, sys, time, unicodedata, zipfile
+import argparse, hashlib, json, math, os, re, sys, time, unicodedata, zipfile
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from types import SimpleNamespace
@@ -9,7 +10,7 @@ import requests
 import shapely
 from pyproj import Transformer
 
-__version__ = "0.4.1"
+__version__ = "0.4.2"
 
 STAC = "https://data.geo.admin.ch/api/stac/v1/collections/ch.swisstopo.{}/items"
 TO_WGS = Transformer.from_crs(2056, 4326, always_xy=True)
@@ -17,6 +18,9 @@ TO_LV95 = Transformer.from_crs(4326, 2056, always_xy=True)
 
 
 _start = time.monotonic()
+
+
+_log = []                                   # (Phase, Schritt, Zeitpunkt)
 
 
 def restart_clock():
@@ -28,6 +32,22 @@ def step(text):
     """Arbeitsschritt mit verstrichener Zeit (min:s) melden."""
     m, sec = divmod(int(time.monotonic() - _start), 60)
     print(f"[{m:02d}:{sec:02d}] {text}", flush=True)
+    _log.append((_start, text, time.monotonic()))
+
+
+def summary():
+    """Dauer je Schritt, über alle Kacheln addiert."""
+    now, total = time.monotonic(), {}
+    for k, (phase, text, begin) in enumerate(_log):
+        follows = k + 1 < len(_log) and _log[k + 1][0] == phase
+        end = _log[k + 1][2] if follows else (_log[k + 1][0] if k + 1 < len(_log) else now)
+        name = re.sub(r"^Kachel \d+/\d+: ", "", text)
+        total[name] = total.get(name, 0) + end - begin
+    print("\nZeiten:")
+    for name, seconds in total.items():
+        print(f"  {seconds:8.1f} s  {name}")
+    print(f"  {sum(total.values()):8.1f} s  Total")
+    _log.clear()
 
 
 def counter(text, done=False):
@@ -342,7 +362,18 @@ def z_slices(body, cuts, connectors, tag, tolerance=0):
         yield to_mesh(part.translate((0, 0, -z0)), tolerance)
 
 
-def stac_assets(collection, bbox):
+def stac_assets(collection, bbox, cache):
+    """Wie stac_query, eine Woche lang zwischengespeichert."""
+    key = hashlib.md5(f"{collection} {[round(float(v)) for v in bbox]}".encode()).hexdigest()[:12]
+    path = cache / f"stac_{collection}_{key}.json"
+    if path.exists() and time.time() - path.stat().st_mtime < 7 * 86400:
+        return json.loads(path.read_text())
+    assets = list(stac_query(collection, bbox))
+    path.write_text(json.dumps(assets))
+    return assets
+
+
+def stac_query(collection, bbox):
     w, s = TO_WGS.transform(bbox[0], bbox[1])
     e, n = TO_WGS.transform(bbox[2], bbox[3])
     url, params = STAC.format(collection), {"bbox": f"{w},{s},{e},{n}", "limit": 100}
@@ -367,10 +398,11 @@ def newest(assets, pattern):
     return [href for _, href in best.values()]
 
 
-def download(url, cache):
+def download(url, cache, quiet=False):
     path = cache / url.rsplit("/", 1)[1]
     if not path.exists():
-        print("Lade", path.name)
+        if not quiet:
+            print("Lade", path.name)
         tmp = path.with_suffix(path.suffix + ".part")
         with requests.get(url, stream=True, timeout=60) as r:
             r.raise_for_status()
@@ -379,8 +411,10 @@ def download(url, cache):
                 for chunk in r.iter_content(1 << 20):
                     f.write(chunk)
                     got += len(chunk)
-                    counter(f"{got * 100 // total} %" if total else f"{got >> 20} MB")
-            counter("Download fertig", True)
+                    if not quiet:
+                        counter(f"{got * 100 // total} %" if total else f"{got >> 20} MB")
+            if not quiet:
+                counter("Download fertig", True)
         tmp.rename(path)
     return path
 
@@ -395,33 +429,58 @@ def unzip(path):
     return out
 
 
-def terrain(e, n, spacing, cache):
+def sample(path, e, n, spacing):
+    """Höhen an den Punkten (e, n) aus einer Kachel, bilinear."""
     import rasterio
+    from affine import Affine
+    with rasterio.open(path) as src:
+        h, w = src.height, src.width
+        if spacing > 8:                     # grobes Raster: verkleinert lesen reicht
+            factor = src.res[0] / (spacing / 2)
+            h, w = max(int(h * factor), 1), max(int(w * factor), 1)
+        a = src.read(1, out_shape=(h, w)).astype(float)
+        a[a == src.nodata] = np.nan
+        transform = src.transform * Affine.scale(src.width / w, src.height / h)
+    col, row = ~transform * (e, n)
+    col, row = np.clip(col - 0.5, 0, w - 1), np.clip(row - 0.5, 0, h - 1)
+    c0, r0 = col.astype(int), row.astype(int)
+    c1, r1 = np.minimum(c0 + 1, w - 1), np.minimum(r0 + 1, h - 1)
+    fc, fr = col - c0, row - r0
+    return ((a[r0, c0] * (1 - fc) + a[r0, c1] * fc) * (1 - fr)
+            + (a[r1, c0] * (1 - fc) + a[r1, c1] * fc) * fr)
+
+
+def terrain(e, n, spacing, cache):
     res = "0.5" if spacing < 2 else "2"
     bbox = (e.min(), n.min(), e.max(), n.max())
-    urls = newest(stac_assets("swissalti3d", bbox),
+    urls = newest(stac_assets("swissalti3d", bbox, cache),
                   rf"_(\d{{4}})_(\d{{4}}-\d{{4}})_{re.escape(res)}_2056_\d+\.tif$")
-    z = np.full(e.shape, np.nan)
+    # Punkte einmal nach Kilometerkachel sortieren, statt je Kachel alle zu prüfen
+    ee, nn = e.ravel(), n.ravel()
+    key = (ee // 1000).astype(np.int64) * 10000 + (nn // 1000).astype(np.int64)
+    order = np.argsort(key, kind="stable")
+    ordered = key[order]
+    jobs = []
     for url in urls:
-        with rasterio.open(download(url, cache)) as src:
-            b = src.bounds
-            inside = (e >= b.left) & (e <= b.right) & (n >= b.bottom) & (n <= b.top)
-            if not inside.any():
-                continue
-            a = src.read(1).astype(float)
-            a[a == src.nodata] = np.nan
-            col, row = ~src.transform * (e[inside], n[inside])
-            col = np.clip(col - 0.5, 0, src.width - 1)
-            row = np.clip(row - 0.5, 0, src.height - 1)
-            c0, r0 = col.astype(int), row.astype(int)
-            c1, r1 = np.minimum(c0 + 1, src.width - 1), np.minimum(r0 + 1, src.height - 1)
-            fc, fr = col - c0, row - r0
-            z[inside] = ((a[r0, c0] * (1 - fc) + a[r0, c1] * fc) * (1 - fr)
-                         + (a[r1, c0] * (1 - fc) + a[r1, c1] * fc) * fr)
+        m = re.search(r"_(\d{4})-(\d{4})_", url.rsplit("/", 1)[1])
+        k = int(m[1]) * 10000 + int(m[2])
+        lo, hi = np.searchsorted(ordered, [k, k + 1])
+        if hi > lo:                         # Kacheln ohne Messpunkt gar nicht laden
+            jobs.append((url, order[lo:hi]))
+    z = np.full(ee.shape, np.nan)
+
+    def work(url, idx):
+        z[idx] = sample(download(url, cache, quiet=True), ee[idx], nn[idx], spacing)
+
+    with ThreadPoolExecutor(min(8, os.cpu_count() or 1)) as pool:
+        running = [pool.submit(work, *job) for job in jobs]
+        for done, future in enumerate(as_completed(running), 1):
+            future.result()
+            counter(f"{done}/{len(jobs)} Geländekacheln", done == len(jobs))
     if np.isnan(z).all():
         sys.exit("Keine Geländedaten gefunden. Liegt der Ausschnitt in der Schweiz?")
     z[np.isnan(z)] = np.nanmin(z)
-    return z
+    return z.reshape(e.shape)
 
 
 def citygml_polygons(stream):
@@ -447,7 +506,7 @@ def citygml_polygons(stream):
 
 
 def buildings(bbox, cache):
-    urls = newest(stac_assets("swissbuildings3d_3_0", bbox),
+    urls = newest(stac_assets("swissbuildings3d_3_0", bbox, cache),
                   r"_(\d{4})_(\d{4}-\d{2})_.*citygml\.zip$")
     if not urls:
         print("Warnung: keine CityGML-Gebäude für diesen Ausschnitt gefunden.")
@@ -506,7 +565,7 @@ def add_buildings(height, ground, xs, ys, frame, blist, zmin, base, zf, scale):
 
 def tlm_gpkg(bbox, cache):
     """Pfad zum landesweiten swissTLM3D-GeoPackage, bei Bedarf herunterladen."""
-    urls = newest(stac_assets("swisstlm3d", bbox), r"_(\d{4}-\d{2})(.*)\.gpkg\.zip$")
+    urls = newest(stac_assets("swisstlm3d", bbox, cache), r"_(\d{4}-\d{2})(.*)\.gpkg\.zip$")
     if not urls:
         sys.exit("swissTLM3D-GeoPackage nicht gefunden.")
     url = sorted(urls)[-1]
@@ -537,12 +596,23 @@ def to_model(geom, frame):
 
 
 def cells(shapes, xs, ys):
-    """Rasterpunkte, die in einer der Flächen liegen."""
+    """Rasterpunkte, die in einer der Flächen liegen; rechnet nur in deren Umgebung."""
+    from affine import Affine
+    from rasterio.features import rasterize
+    mask = np.zeros((len(ys), len(xs)), bool)
+    shapes = [shape for shape in shapes if not shape.is_empty]
     if not shapes:
-        return np.zeros((len(ys), len(xs)), bool)
-    area = shapely.union_all(shapes)
-    shapely.prepare(area)
-    return shapely.contains_xy(area, *np.meshgrid(xs, ys))
+        return mask
+    x0, y0, x1, y1 = shapely.total_bounds(shapes)
+    i0, i1 = np.searchsorted(xs, x0), np.searchsorted(xs, x1, "right")
+    j0, j1 = np.searchsorted(ys, y0), np.searchsorted(ys, y1, "right")
+    if i0 >= i1 or j0 >= j1:
+        return mask
+    dx, dy = xs[1] - xs[0], ys[1] - ys[0]
+    transform = Affine(dx, 0, xs[i0] - dx / 2, 0, dy, ys[j0] - dy / 2)
+    mask[j0:j1, i0:i1] = rasterize(shapes, out_shape=(j1 - j0, i1 - i0), transform=transform,
+                                   dtype="uint8").astype(bool)
+    return mask
 
 
 def add_water(height, ground, xs, ys, frame, bbox, cache, depth, zmin, base, zf, scale):
@@ -926,7 +996,7 @@ def main(argv=None):
     info = f", Schnitt ({zc.mode}) bei " + ", ".join(f"{c:.0f}" for c in zc.cuts) + " mm" if zc.cuts else ""
     print(f"Höhe {height.max():.0f} mm{info}")
     export(a, pl, height, zc)
-    step("Fertig")
+    summary()
     print("Datenquelle: Bundesamt für Landestopografie swisstopo")
 
 
