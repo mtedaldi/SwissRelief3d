@@ -8,6 +8,7 @@ import requests
 import relief
 
 DEFAULTS = {a.dest: a.default for a in relief.build_parser()._actions}
+DEFAULTS["format"] = "stl"
 
 
 def number(text):
@@ -39,6 +40,12 @@ def coordinates(text):
     return ",".join(relief.re.split(r"[,;\s]+", relief.re.sub(r"['’]", "", text).strip(" ()")))
 
 
+def color_count(text):
+    if text not in ("2", "3", "4"):
+        raise ValueError("Bitte 2, 3 oder 4.")
+    return int(text)
+
+
 def rotation(text):
     return float(text.replace(",", ".")) % 360
 
@@ -66,6 +73,8 @@ HELP = {
     "text_front": "Wird in die Vorderseite graviert. Der Sockel wird dafür mind. 8 mm hoch.",
     "text_bottom": "Wird unten graviert, zusätzlich zu © swisstopo.",
     "xy_key": "Trapeznasen im Sockel, damit sich Kacheln sauber zusammenschieben lassen.",
+    "format": "stl: einfarbig. 3mf: farbig für AMS oder MMU (OrcaSlicer ab neueren Versionen, PrusaSlicer mit MMU-Profil).",
+    "colors": "1 Gelände, 2 Wasser, 3 Gebäude und Verkehrswege, 4 Wald. Weniger Farben = weniger Spülabfall.",
     "fine": "Raster, Sockel, Spiel und Dateiname. Die Standardwerte sind meist gut.",
     "res": "Abstand der Messpunkte im Druck. Halb so gross = rund viermal so viele Dreiecke.",
     "base": "Höhe unter dem tiefsten Geländepunkt.",
@@ -221,6 +230,10 @@ STEPS = [
     ("text_bottom", always, lambda v, d: optional("text_bottom", "Text auf der Unterseite", d)),
     ("xy_key", lambda v: tiles(v).nx * tiles(v).ny > 1,
      lambda v, d: "trapez" if yes("xy_key", "Ausrichthilfe zwischen den Kacheln?", d != "none") else "none"),
+    ("format", always, lambda v, d: choose("format", "Ausgabeformat:", {
+        "stl": "einfarbig", "3mf": "mehrfarbig (AMS/MMU)"}, d or "stl")),
+    ("colors", lambda v: v["format"] == "3mf",
+     lambda v, d: int(ask("colors", "Anzahl Farben (2-4)", d or 4, color_count))),
     ("fine", always, lambda v, d: yes("fine", "Feineinstellungen?", bool(d))),
     ("res", fine, lambda v, d: ask("res", "Raster in mm", d or 0.3, positive)),
     ("base", fine, lambda v, d: ask("base", "Sockel in mm", d or 3.0, positive)),
@@ -257,7 +270,7 @@ def interview():
             for k, cond, _ in steps[:i]:
                 if k in answers and cond(settings(values) | values):
                     values[k] = answers[k]
-            context = settings(values) | {k: values[k] for k in ("way", "fine") if k in values}
+            context = settings(values) | {k: values[k] for k in ("way", "fine", "format") if k in values}
             if not condition(context):
                 i += 1
                 continue

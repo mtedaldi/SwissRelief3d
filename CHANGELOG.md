@@ -2,6 +2,20 @@
 
 Format nach [Keep a Changelog](https://keepachangelog.com/de/), Versionen nach [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.4.1] – 2026-12-28
+
+### Hinzugefügt
+- `--simplify` vereinfacht das Netz (Standard 0,05 mm)
+
+### Geändert
+- `--colors` wählt automatisch 3MF
+
+
+## [0.4.0] – 2026-12-27
+
+### Hinzugefügt
+- Mehrfarbige 3MF-Ausgabe (`--format 3mf`, `--colors 2|3|4`), auch im Assistenten
+
 ## [0.3.2] – 2026-12-27
 
 ### Behoben

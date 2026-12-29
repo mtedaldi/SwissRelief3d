@@ -28,6 +28,8 @@ def fake_data(tmp_path, monkeypatch):
     layer("tlm_strassen_strasse", LineString([(E - 200, N + 50, 720), (E + 200, N + 50, 720)]), "6m Strasse")
     layer("tlm_bb_bodenbedeckung", Polygon([(E - 80, N - 80, 712), (E, N - 80, 712), (E, N, 712),
                                             (E - 80, N, 712)]), "Stehende Gewaesser")
+    layer("tlm_bb_bodenbedeckung", Polygon([(E + 20, N + 60, 0), (E + 90, N + 60, 0), (E + 90, N + 90, 0),
+                                            (E + 20, N + 90, 0)]), "Wald")
     layer("tlm_gewaesser_fliessgewaesser", LineString([(E + 60, N - 100, 0), (E + 60, N + 100, 0)]), "Bach")
     layer("tlm_oev_eisenbahn", LineString([(E - 200, N - 40, 720), (E + 200, N - 20, 720)]), "Schmalspur")
 

@@ -9,7 +9,7 @@ import requests
 import shapely
 from pyproj import Transformer
 
-__version__ = "0.3.2"
+__version__ = "0.4.1"
 
 STAC = "https://data.geo.admin.ch/api/stac/v1/collections/ch.swisstopo.{}/items"
 TO_WGS = Transformer.from_crs(2056, 4326, always_xy=True)
@@ -112,9 +112,12 @@ def to_body(verts, faces):
     return body
 
 
-def to_tris(body):
+def to_mesh(body, tolerance=0):
+    """(Ecken, Dreiecke) eines Körpers, auf Wunsch mit vereinfachtem Netz."""
+    if tolerance > 0:
+        body = body.simplify(tolerance)
     mesh = body.to_mesh()
-    return np.asarray(mesh.vert_properties)[:, :3][np.asarray(mesh.tri_verts)].astype(float)
+    return np.asarray(mesh.vert_properties)[:, :3].astype(float), np.asarray(mesh.tri_verts)
 
 
 def lettering(text, size, max_w, max_h):
@@ -313,10 +316,10 @@ def xy_keys(body, width, depth, base, clearance, left, right, front, back):
     return body
 
 
-def z_slices(body, cuts, connectors, tag):
+def z_slices(body, cuts, connectors, tag, tolerance=0):
     """Körper an den Schnitthöhen teilen, Verbinder anbringen, jeden Teil auf z = 0 setzen."""
     if not cuts:
-        yield to_tris(body)
+        yield to_mesh(body, tolerance)
         return
     edges = [0, *cuts, math.inf]
     for k, (z0, z1) in enumerate(zip(edges, edges[1:])):
@@ -336,7 +339,7 @@ def z_slices(body, cuts, connectors, tag):
                 part -= hole
             for pin in add:
                 part += pin
-        yield to_tris(part.translate((0, 0, -z0)))
+        yield to_mesh(part.translate((0, 0, -z0)), tolerance)
 
 
 def stac_assets(collection, bbox):
@@ -560,7 +563,15 @@ def add_water(height, ground, xs, ys, frame, bbox, cache, depth, zmin, base, zf,
         if any("unterirdisch" in value for value in f.values()):
             continue
         streams.append(to_model(geom, frame).buffer(0.4))
-    height[cells(streams, xs, ys) & ~lake_cells] -= depth
+    stream_cells = cells(streams, xs, ys) & ~lake_cells
+    height[stream_cells] -= depth
+    return lake_cells | stream_cells
+
+
+def forest_cells(xs, ys, frame, bbox, cache):
+    shapes = [to_model(geom, frame) for geom, f in tlm_features(bbox, cache, "bodenbedeckung")
+              if "wald" in f.get("objektart", "")]
+    return cells(shapes, xs, ys)
 
 
 GAUGES = {"normalspur": 1.435, "0": 1.435, "4": 1.435, "kleinbahn": 0.6, "5": 0.6}   # sonst Meterspur
@@ -658,6 +669,70 @@ def solid(xs, ys, h):
     return verts[faces]
 
 
+PAINT = {2: "8", 3: "0C", 4: "1C"}      # Filament -> Code der Slicer; 1 bleibt unbemalt
+
+
+def surface_floor(surface):
+    """Tiefster Wert der 3x3-Nachbarschaft: ab hier zählt ein Dreieck zur Oberfläche."""
+    pad = np.pad(surface, 1, mode="edge")
+    return np.min([pad[j:j + surface.shape[0], i:i + surface.shape[1]]
+                   for j in range(3) for i in range(3)], axis=0)
+
+
+def classify(verts, faces, offset, pl, colors):
+    """Filament je Dreieck: 1 Gelände, 2 Wasser, 3 Gebäude und Verkehrswege, 4 Wald.
+    Wände, Schnittflächen und Unterseite unter der Oberfläche bleiben bei 1."""
+    p = verts[faces] + offset
+    c = p.mean(axis=1)
+    n = np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0])
+    up = n[:, 2] > 0.02 * np.linalg.norm(n, axis=1)
+    i = np.clip(np.rint((c[:, 0] - pl.xs[0]) / (pl.xs[1] - pl.xs[0])).astype(int), 0, len(pl.xs) - 1)
+    j = np.clip(np.rint((c[:, 1] - pl.ys[0]) / (pl.ys[1] - pl.ys[0])).astype(int), 0, len(pl.ys) - 1)
+    near = c[:, 2] >= pl.floor[j, i] - 0.05
+    slot = np.ones(len(faces), np.uint8)
+    if colors >= 4:
+        slot[up & near & pl.forest[j, i]] = 4
+    slot[up & near & pl.water[j, i]] = 2
+    if colors >= 3:
+        for shape, _ in pl.overlays:
+            area = shape.buffer(0.03)
+            shapely.prepare(area)
+            pick = np.flatnonzero(near)
+            slot[pick[shapely.contains_xy(area, c[pick, 0], c[pick, 1])]] = 3
+        slot[pl.houses[j, i] & (c[:, 2] > pl.surface[j, i] + 0.05)] = 3
+    return slot
+
+
+def write_3mf(path, verts, faces, slot):
+    """3MF mit Farbzuordnung je Dreieck für OrcaSlicer und PrusaSlicer."""
+    types = ('<?xml version="1.0" encoding="UTF-8"?>'
+             '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+             '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+             '<Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>')
+    rels = ('<?xml version="1.0" encoding="UTF-8"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rel0" Target="/3D/3dmodel.model" '
+            'Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>')
+    attr = {k: f' paint_color="{v}" slic3rpe:mmu_segmentation="{v}"' for k, v in PAINT.items()} | {1: ""}
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as z:
+        z.writestr("[Content_Types].xml", types)
+        z.writestr("_rels/.rels", rels)
+        with z.open("3D/3dmodel.model", "w", force_zip64=True) as f:
+            f.write(b'<?xml version="1.0" encoding="UTF-8"?><model unit="millimeter" '
+                    b'xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" '
+                    b'xmlns:slic3rpe="http://schemas.slic3r.org/3mf/2017/06">'
+                    b'<metadata name="slic3rpe:MmPaintingVersion">1</metadata>'
+                    b'<resources><object id="1" type="model"><mesh><vertices>')
+            for k in range(0, len(verts), 100_000):
+                f.write("".join('<vertex x="%.4f" y="%.4f" z="%.4f"/>' % tuple(v)
+                                for v in verts[k:k + 100_000].tolist()).encode())
+            f.write(b"</vertices><triangles>")
+            for k in range(0, len(faces), 100_000):
+                f.write("".join(f'<triangle v1="{a}" v2="{b}" v3="{c}"{attr[s]}/>' for (a, b, c), s in
+                                zip(faces[k:k + 100_000].tolist(), slot[k:k + 100_000].tolist())).encode())
+            f.write(b'</triangles></mesh></object></resources><build><item objectid="1"/></build></model>')
+
+
 def write_stl(path, tris):
     rec = np.zeros(len(tris), dtype=[("n", "<f4", 3), ("v", "<f4", (3, 3)), ("a", "<u2")])
     n = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
@@ -698,6 +773,10 @@ def build_parser():
     p.add_argument("--water-depth", type=float, default=0.4)
     p.add_argument("--rails", action="store_true", help="Bahnlinien")
     p.add_argument("--rail-height", type=float, default=0.3)
+    p.add_argument("--format", choices=["stl", "3mf"], help="Standard: stl, mit --colors 3mf")
+    p.add_argument("--colors", type=int, choices=[2, 3, 4], help="Filamente, wählt 3mf (Standard 4)")
+    p.add_argument("--simplify", type=float, default=0.05,
+                   help="Netz vereinfachen: erlaubte Abweichung in mm, 0 = aus")
     p.add_argument("--cache", type=Path, default=Path("cache"))
     p.add_argument("--out", type=Path, default=Path("output"))
     return p
@@ -705,6 +784,8 @@ def build_parser():
 
 def plan(a):
     """Masse, Raster und Kacheln berechnen. Ohne Netz- und Dateizugriff, a bleibt unverändert."""
+    if a.format == "stl" and a.colors:
+        sys.exit("STL kennt keine Farben: --format stl weglassen oder --colors entfernen.")
     scale, (w, h) = dimensions(a.scale, a.real, a.prnt)
     nx, ny = math.ceil(w / a.bed[0] - 1e-9), math.ceil(h / a.bed[1] - 1e-9)
     if a.xy_key != "none":                  # Nasen brauchen Platz auf dem Druckbett
@@ -714,6 +795,7 @@ def plan(a):
             ny = math.ceil(h / (a.bed[1] - KEY_LEN) - 1e-9)
     step_x, step_y = math.ceil(w / nx / a.res), math.ceil(h / ny / a.res)
     return SimpleNamespace(
+        format=a.format or ("3mf" if a.colors else "stl"), colors=a.colors or 4,
         scale=scale, w=w, h=h, nx=nx, ny=ny, step_x=step_x, step_y=step_y,
         xs=np.linspace(-w / 2, w / 2, nx * step_x + 1),
         ys=np.linspace(-h / 2, h / 2, ny * step_y + 1),
@@ -731,12 +813,19 @@ def load(a, pl):
     ground = terrain(e, n, a.res * pl.scale / 1000, a.cache)
     zmin = ground.min()
     height = pl.base + (ground - zmin) * 1000 / pl.scale * a.zfactor
+    pl.water = np.zeros(height.shape, bool)
     if a.water:
         step("Gewässer")
-        add_water(height, ground, pl.xs, pl.ys, pl.frame, bbox, a.cache, a.water_depth,
+        pl.water = add_water(height, ground, pl.xs, pl.ys, pl.frame, bbox, a.cache, a.water_depth,
                   zmin, pl.base, a.zfactor, pl.scale)
     # Bahn und Strassen bleiben Vektoren und werden erst beim Export aufgesetzt
     pl.surface, pl.overlays = height.copy(), []
+    if pl.format == "3mf":
+        pl.floor = surface_floor(pl.surface)
+        pl.forest = np.zeros(height.shape, bool)
+        if pl.colors >= 4:
+            step("Wald")
+            pl.forest = forest_cells(pl.xs, pl.ys, pl.frame, bbox, a.cache)
     if a.rails:
         step("Bahnlinien lesen")
         pl.overlays.append((rail_shapes(pl.frame, bbox, a.cache), a.rail_height))
@@ -747,6 +836,7 @@ def load(a, pl):
         step("Gebäude einbauen")
         add_buildings(height, ground, pl.xs, pl.ys, pl.frame, buildings(bbox, a.cache),
                       zmin, pl.base, a.zfactor, pl.scale)
+    pl.houses = height > pl.surface + 1e-6
     return height
 
 
@@ -806,13 +896,18 @@ def export(a, pl, height, zc):
             if a.xy_key != "none":
                 body = xy_keys(body, width, depth, pl.base, a.clearance,
                                tx > 0, tx < nx - 1, ty > 0, ty < ny - 1)
-            step(label + "STL schreiben")
-            for k, part in enumerate(z_slices(body, tile_cuts, connectors, tag)):
+            step(label + pl.format.upper() + " schreiben")
+            for k, part in enumerate(z_slices(body, tile_cuts, connectors, tag, a.simplify)):
                 if part is None:
                     continue
                 layer = f"_z{k + 1}" if tile_cuts else ""
-                path = a.out / f"{name}{suffix}{layer}.stl"
-                write_stl(path, part)
+                path = a.out / f"{name}{suffix}{layer}.{pl.format}"
+                verts, faces = part
+                if pl.format == "3mf":
+                    offset = (xs[i], ys[j], [0, *tile_cuts][k])
+                    write_3mf(path, verts, faces, classify(verts, faces, offset, pl, pl.colors))
+                else:
+                    write_stl(path, verts[faces])
                 print("Geschrieben:", path)
                 written.append(path)
     return written
@@ -822,6 +917,8 @@ def main(argv=None):
     a = build_parser().parse_args(argv)
     pl = plan(a)
     print(f"Massstab 1:{pl.scale:.0f}, {pl.w:.0f} x {pl.h:.0f} mm, {pl.nx} x {pl.ny} Kachel(n)")
+    if a.colors and not a.format:
+        print("Farben verlangt: Ausgabe als 3MF.")
     if pl.base > a.base:
         print("Sockel für die Frontgravur auf 8 mm erhöht.")
     height = load(a, pl)

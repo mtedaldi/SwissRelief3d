@@ -66,6 +66,9 @@ Kacheln bis `--max-z` bleiben ganz. Höhere werden auf gemeinsamer Höhe waagrec
 |---|---|---|
 | `--text-front` | | Gravur vorne; Sockel wird auf mind. 8 mm erhöht |
 | `--text-bottom` | | Gravur unten, zusätzlich zu `© swisstopo` |
+| `--format` | stl | `stl` einfarbig, `3mf` mehrfarbig für AMS/MMU |
+| `--colors` | 4 | Wählt automatisch 3MF. Filamente: 1 Gelände, 2 Wasser (mit `--water`), 3 Gebäude und Verkehrswege, 4 Wald |
+| `--simplify` | 0.05 | Netz vereinfachen: erlaubte Abweichung in mm, `0` schaltet ab |
 | `--name` | Ortschaft | Anfang des Dateinamens: `name_1-2000[_r30][_x1_y1][_z1].stl` |
 | `--out` | output | Ausgabeordner |
 | `--cache` | cache | Ordner für heruntergeladene Geodaten |

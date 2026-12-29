@@ -1,4 +1,6 @@
 import builtins
+import zipfile
+from xml.etree import ElementTree
 
 import manifold3d as mf
 import numpy as np
@@ -77,7 +79,7 @@ def test_export_is_watertight(fake_data, options):
 
 
 def test_wizard_back_and_help(fake_data, monkeypatch, capsys):
-    answers = iter([f"{E},{N}", "?", "", "5000", "z", "2000", "120"] + [""] * 11 + ["n"])
+    answers = iter([f"{E},{N}", "?", "", "5000", "z", "2000", "120"] + [""] * 12 + ["n"])
     monkeypatch.setattr(builtins, "input", lambda question="": next(answers))
     wizard._model.clear()
     wizard.main()
@@ -98,3 +100,24 @@ def test_all_parameters_documented():
 ])
 def test_road_width(kind, width):
     assert relief.road_width(kind) == width
+
+
+@pytest.mark.parametrize("colors, expected", [(2, {"8"}), (3, {"8", "0C"}), (4, {"8", "0C", "1C"})])
+def test_3mf_colors(fake_data, colors, expected):
+    relief.main(f"--center {E},{N} --scale 1000 --print 200 --res 1 --water --rails --roads "
+                f"--format 3mf --colors {colors} --max-z 60".split())
+    found = set()
+    for path in (fake_data / "output").glob("*.3mf"):
+        with zipfile.ZipFile(path) as z:
+            model = ElementTree.fromstring(z.read("3D/3dmodel.model"))
+        found |= {t.get("paint_color") for t in model.iter() if t.tag.endswith("}triangle")} - {None}
+    assert found == expected
+
+
+def test_colors_select_3mf():
+    base = "--center 47,9 --scale 1000 --print 100".split()
+    plan = lambda extra: relief.plan(relief.build_parser().parse_args(base + extra))
+    assert plan([]).format == "stl"
+    assert plan(["--colors", "3"]).format == "3mf"
+    with pytest.raises(SystemExit):
+        plan(["--colors", "3", "--format", "stl"])
