@@ -2,6 +2,11 @@
 
 Format nach [Keep a Changelog](https://keepachangelog.com/de/), Versionen nach [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.5.1] – 2026-12-30
+
+### Geändert
+- Code in das Paket `swissrelief/` aufgeteilt, Verhalten unverändert
+
 ## [0.5.0] – 2026-12-29
 
 ### Geändert
