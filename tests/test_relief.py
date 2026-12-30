@@ -1,12 +1,13 @@
 import builtins
 import zipfile
+from pathlib import Path
 from xml.etree import ElementTree
 
 import manifold3d as mf
 import numpy as np
 import pytest
 
-import relief
+import swissrelief as relief
 import wizard
 from conftest import E, N
 
@@ -90,7 +91,7 @@ def test_wizard_back_and_help(fake_data, monkeypatch, capsys):
 
 
 def test_all_parameters_documented():
-    text = (relief.Path(__file__).resolve().parents[1] / "docs" / "PARAMETER.md").read_text(encoding="utf-8")
+    text = (Path(__file__).resolve().parents[1] / "docs" / "PARAMETER.md").read_text(encoding="utf-8")
     for action in relief.build_parser()._actions:
         flag = action.option_strings[-1]
         assert flag == "--help" or f"`{flag}`" in text, flag

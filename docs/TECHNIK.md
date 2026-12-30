@@ -11,7 +11,19 @@
 8. Mit `manifold3d` gravieren, Ausrichthilfen anbringen, in Z schneiden, Verbinder setzen.
 
 ## Aufbau
-`relief.py` ist in `build_parser()`, `plan()`, `load()`, `plan_cuts()` und `export()` gegliedert. `wizard.py` importiert diese Funktionen.
+`relief.py` ist nur der Startpunkt, der Code liegt im Paket `swissrelief/`:
+
+| Modul | Inhalt |
+|---|---|
+| `cli.py` | Parameter und Ablauf: `plan()`, `load()`, `plan_cuts()`, `export()` |
+| `geo.py` | Koordinaten, Masse, Drehung, Dateinamen |
+| `data.py` | Suchen, Laden und Lesen der Geodaten |
+| `layers.py` | Gebäude, Gewässer, Wald, Bahn, Strassen |
+| `mesh.py` | Körper, Gravur, Schnitte, Verbinder |
+| `output.py` | STL, 3MF, Farben |
+| `progress.py` | Fortschritt und Zeiten |
+
+`wizard.py` importiert das Paket.
 
 ## Tests
 `pytest` mit künstlichen Geodaten, ohne Netz; GitHub Actions führt sie bei jedem Push auf `main` und bei Pull Requests aus. Änderungen an den Daten von swisstopo erkennen sie nicht.

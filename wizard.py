@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Assistent für SwissRelief3D: fragt die Parameter ab, zeigt den Befehl und führt ihn aus."""
+import re
 import shlex
 import sys
 
 import requests
 
-import relief
+import swissrelief as relief
 
 DEFAULTS = {a.dest: a.default for a in relief.build_parser()._actions}
 DEFAULTS["format"] = "stl"
@@ -37,7 +38,7 @@ def coordinates(text):
     e, n = relief.center(text)
     if not (2_480_000 <= e <= 2_840_000 and 1_070_000 <= n <= 1_300_000):
         raise ValueError("Das liegt nicht in der Schweiz. Vertippt oder Breite und Länge vertauscht?")
-    return ",".join(relief.re.split(r"[,;\s]+", relief.re.sub(r"['’]", "", text).strip(" ()")))
+    return ",".join(re.split(r"[,;\s]+", re.sub(r"['’]", "", text).strip(" ()")))
 
 
 def color_count(text):
