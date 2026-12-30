@@ -2,6 +2,19 @@
 
 Format nach [Keep a Changelog](https://keepachangelog.com/de/), Versionen nach [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.5.0] – 2026-12-29
+
+### Geändert
+- `--max-print` als Bounding Box, `--print` ist ein Alias
+- Code mit `ruff` geprüft
+
+
+## [0.4.2] - 2026-12-28
+
+### Geändert
+- Gelände und Gewässer schneller, Zeitübersicht am Schluss (0.4.2)
+
+
 ## [0.4.1] – 2026-12-28
 
 ### Hinzugefügt

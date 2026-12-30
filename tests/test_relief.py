@@ -38,6 +38,8 @@ def test_coordinates_with_spaces(text):
 def test_dimensions():
     assert relief.dimensions(2000, None, (200, 100)) == (2000, (200, 100))
     assert relief.dimensions(2000, (400, 200), None) == (2000, (200, 100))
+    assert relief.dimensions(None, (400, 200), (200, 200)) == (2000, (200, 100))
+    assert relief.dimensions(None, (200, 400), (200, 200)) == (2000, (100, 200))
     with pytest.raises(SystemExit):
         relief.dimensions(2000, (400, 200), (200, 100))
 
@@ -84,7 +86,7 @@ def test_wizard_back_and_help(fake_data, monkeypatch, capsys):
     wizard._model.clear()
     wizard.main()
     assert next(answers, None) is None
-    assert "--print 120x120 --buildings" in capsys.readouterr().out
+    assert "--max-print 120x120 --buildings" in capsys.readouterr().out
 
 
 def test_all_parameters_documented():

@@ -19,32 +19,22 @@ Quellcode: https://github.com/mtedaldi/SwissRelief3d
 
 `ort_1-2000[_r30][_x1_y1][_z1].stl`: Ortschaft am Mittelpunkt, Massstab, Drehung, Kachel und Schicht. `x` zählt von links, `y` von unten, `z` von unten nach oben. Gekachelt wird automatisch, wenn die Druckgrösse das Bett oder die Höhe `--max-z` übersteigt.
 
-## Parameter
+## Verwendung
 
-| Parameter | Bedeutung |
-|---|---|
-| `--center` | Mittelpunkt, WGS84 `lat,lon` oder LV95 `E,N` |
-| `--rotation` | Kompassrichtung der Oberkante (0 = Norden, 90 = Osten) |
-| `--scale`, `--real`, `--print` | genau zwei davon angeben |
-| `--bed` | Druckbett in mm (Standard 220x220), Kachelung automatisch |
-| `--max-z` | maximale Druckhöhe in mm (Standard 250), darüber wird waagrecht geschnitten |
-| `--name` | Dateiname statt Ortsname |
-| `--out` | Ausgabeordner (Standard `output`) |
-| `--text-front` | Gravur auf der Vorderseite (Sockel wird auf mind. 8 mm erhöht) |
-| `--text-bottom` | Gravur auf der Unterseite; `© swisstopo` (und Kachelnummer) steht immer dort |
-| `--zfactor` | Überhöhung des Geländes; Gebäude behalten ihre Proportionen |
-| `--base`, `--res` | Sockel und Raster in mm |
-| `--buildings`, `--roads` | Zusatzdaten |
-| `--road-height` | Erhöhung der Strassen in mm |
-| `--z-mode` | Schnitt über `--max-z`: `auto` (Standard), `low`, `mid`, `high` |
-| `--z-joint` | `dowels` (Standard, 1,75-mm-Filament), `pins`, `none` |
-| `--xy-key` | Ausrichthilfe im Sockel: `trapez` (Standard), `none` |
-| `--clearance` | Spiel der Verbinder in mm (Standard 0,2) |
+Am einfachsten mit dem Assistenten:
 
-### Z-Schnitt
-Kacheln bis `--max-z` bleiben ganz. Höhere werden auf gemeinsamer Höhe
-geschnitten. `auto` wählt `low`, wenn die Schnittflächen Rechtecke sind,
-sonst `mid`.
+    python wizard.py
+
+Oder direkt:
+
+    # Dorf mit Gebäuden und Verkehrswegen
+    python relief.py --center 47.115,9.188 --real 400 --max-print 200 --buildings --roads --rails --water
+
+    # Mehrfarbig als 3MF
+    python relief.py --center 47.115,9.188 --real 400 --max-print 200 --buildings --water --colors 4
+
+Alle Parameter, Kacheln, Z-Schnitt und Dateinamen: [docs/PARAMETER.md](docs/PARAMETER.md)
+
 
 ## Grenzen
 

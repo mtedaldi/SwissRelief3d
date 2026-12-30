@@ -11,10 +11,10 @@ Am einfachsten geht es mit `python wizard.py` (`?` erklärt, `z` geht zurück). 
 | `--center` | Pflicht | Mittelpunkt, GPS `47.249, 9.343` (wie aus Google Maps) oder LV95 `E, N` |
 | `--scale` | | Massstabszahl: bei 2000 ist 1 mm im Modell 2 m in der Natur |
 | `--real` | | Ausschnitt in Metern |
-| `--print` | | Modellgrösse in mm |
+| `--max-print` | | Grösste Modellgrösse in mm; `--print` ist ein Alias. Mit `--real` wird das Gebiet eingepasst, mit `--scale` die Fläche gefüllt |
 | `--rotation` | 0 | Kompassrichtung der Modell-Oberkante: 0 = Norden, 90 = Osten |
 
-Von `--scale`, `--real` und `--print` gibst du genau zwei an.
+Von `--scale`, `--real` und `--max-print` gibst du genau zwei an.
 
 ## Höhe und Feinheit
 

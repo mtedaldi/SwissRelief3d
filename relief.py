@@ -1,6 +1,15 @@
 #!/usr/bin/env python3
 """SwissRelief3D: druckbare STL-Reliefs aus swisstopo-Daten."""
-import argparse, hashlib, json, math, os, re, sys, time, unicodedata, zipfile
+import argparse
+import hashlib
+import json
+import math
+import os
+import re
+import sys
+import time
+import unicodedata
+import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -10,7 +19,7 @@ import requests
 import shapely
 from pyproj import Transformer
 
-__version__ = "0.4.2"
+__version__ = "0.5.0"
 
 STAC = "https://data.geo.admin.ch/api/stac/v1/collections/ch.swisstopo.{}/items"
 TO_WGS = Transformer.from_crs(2056, 4326, always_xy=True)
@@ -73,17 +82,17 @@ def center(text):
     return TO_LV95.transform(b, a)        # WGS84: lat,lon
 
 
-def dimensions(scale, real, prnt):
-    """Aus zwei von drei Angaben: Massstabszahl und Druckgrösse in mm."""
-    if sum(v is not None for v in (scale, real, prnt)) != 2:
-        sys.exit("Genau zwei von --scale, --real, --print angeben.")
+def dimensions(scale, real, box):
+    """Massstabszahl und Druckgrösse in mm aus zwei von drei Angaben.
+    Mit Massstab wird die Box ausgefüllt, mit Gebiet wird dieses in die Box eingepasst."""
+    if sum(v is not None for v in (scale, real, box)) != 2:
+        sys.exit("Genau zwei von --scale, --real, --max-print angeben.")
     if scale is None:
-        scale = real[0] * 1000 / prnt[0]
-        if abs(real[1] * 1000 / prnt[1] - scale) > 0.01 * scale:
-            sys.exit("--real und --print haben verschiedene Seitenverhältnisse.")
-    if prnt is None:
-        prnt = (real[0] * 1000 / scale, real[1] * 1000 / scale)
-    return scale, prnt
+        scale = max(real[0] * 1000 / box[0], real[1] * 1000 / box[1])
+        box = None                          # Seitenverhältnis kommt vom Gebiet
+    if box is None:
+        box = (real[0] * 1000 / scale, real[1] * 1000 / scale)
+    return scale, box
 
 
 class Frame:
@@ -384,7 +393,7 @@ def stac_query(collection, bbox):
         for item in data["features"]:
             for name, asset in item["assets"].items():
                 yield name, asset["href"]
-        url = next((l["href"] for l in data.get("links", []) if l["rel"] == "next"), None)
+        url = next((link["href"] for link in data.get("links", []) if link["rel"] == "next"), None)
         params = None
 
 
@@ -733,12 +742,6 @@ def solid_mesh(xs, ys, h):
     return verts, np.concatenate([np.stack(f, axis=1) for f in faces])
 
 
-def solid(xs, ys, h):
-    """Wie solid_mesh, als Dreiecksliste (N x 3 x 3)."""
-    verts, faces = solid_mesh(xs, ys, h)
-    return verts[faces]
-
-
 PAINT = {2: "8", 3: "0C", 4: "1C"}      # Filament -> Code der Slicer; 1 bleibt unbemalt
 
 
@@ -820,7 +823,8 @@ def build_parser():
     p.add_argument("--rotation", type=float, default=0, help="Grad, Richtung der Oberkante")
     p.add_argument("--scale", type=float, help="Massstabszahl, z. B. 2000")
     p.add_argument("--real", type=pair, help="Ausschnitt in Metern, BxH oder eine Zahl (Quadrat)")
-    p.add_argument("--print", dest="prnt", type=pair, help="Druckgrösse in mm, BxH oder eine Zahl (Quadrat)")
+    p.add_argument("--print", "--max-print", dest="prnt", type=pair,
+                   help="maximale Druckgrösse in mm, BxH oder eine Zahl (Quadrat)")
     p.add_argument("--bed", type=pair, default=(220, 220), help="Druckbett in mm, BxH oder eine Zahl (Quadrat)")
     p.add_argument("--max-z", type=float, default=250, help="max. Druckhöhe in mm")
     p.add_argument("--z-mode", choices=["auto", "low", "mid", "high"], default="auto",

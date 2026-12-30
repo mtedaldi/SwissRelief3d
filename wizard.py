@@ -60,7 +60,7 @@ HELP = {
     "way": "Aus zwei der drei Grössen Massstab, Gebiet und Druckgrösse ergibt sich die dritte.",
     "scale": "1:2000 heisst: 1 mm im Modell sind 2 m in der Natur.",
     "real": "Breite x Höhe des Ausschnitts in Metern. Eine Zahl = Quadrat.",
-    "prnt": "Breite x Höhe des fertigen Modells in mm. Eine Zahl = Quadrat.",
+    "prnt": "Grösste Breite x Höhe in mm. Mit Gebiet wird dieses eingepasst, mit Massstab die Fläche gefüllt.",
     "rotation": "Kompassrichtung, die am Modell 'oben' ist: 0 = Norden, 90 = Osten.",
     "bed": "Nutzbare Fläche deines Druckers. Ist das Modell grösser, teilt das Tool es in Kacheln.\n"
            "Soll der Slicer das Teilen übernehmen, gib ein riesiges Bett an (z. B. 10000x10000).",
@@ -148,7 +148,7 @@ def to_argv(values):
     """Nur Abweichungen vom Standard, damit der Befehl kurz bleibt."""
     argv = []
     for key, value in values.items():
-        flag = "--" + ("print" if key == "prnt" else key.replace("_", "-"))
+        flag = "--" + ("max-print" if key == "prnt" else key.replace("_", "-"))
         if value is True:
             argv.append(flag)
         elif value not in (False, None, ""):
@@ -217,7 +217,7 @@ STEPS = [
         "real": "Massstab und Gebiet in Metern"}, d or "massstab")),
     ("scale", lambda v: v["way"] != "gebiet", lambda v, d: ask("scale", "Massstab 1:", d or 2000, positive)),
     ("real", lambda v: v["way"] != "massstab", lambda v, d: ask("real", "Gebiet in Metern (BxH)", d or "400x400", size)),
-    ("prnt", lambda v: v["way"] != "real", lambda v, d: ask("prnt", "Druckgrösse in mm (BxH)", d or "200x200", size)),
+    ("prnt", lambda v: v["way"] != "real", lambda v, d: ask("prnt", "Maximale Druckgrösse in mm (BxH)", d or "200x200", size)),
     ("rotation", always, lambda v, d: ask("rotation", "Drehung in Grad (0 = Norden oben)", d or 0, rotation)),
     ("bed", always, lambda v, d: ask("bed", "Druckbett in mm (ist das Modell grösser, wird gekachelt)", d or "220x220", size)),
     ("buildings", always, lambda v, d: yes("buildings", "\nGebäude?", d is not False)),
